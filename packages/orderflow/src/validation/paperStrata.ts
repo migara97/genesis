@@ -1,11 +1,16 @@
 import type {
   AxiaQualityShadowSnapshot,
   Candle,
+  CvdFourClass,
+  EffortResultSnapshot,
   MarketRegimeTag,
   MarketStructureState,
   PaperSetupClass,
+  ProfitixFeatureSnapshot,
 } from "@of/shared";
 import { axiaQualityRegimeHints } from "../axiaQualityShadow.js";
+import { cvdFourClassRegimeTag } from "../cvd.js";
+import { effortResultRegimeTag } from "../effortResult.js";
 import { detectRegime } from "../altScanner.js";
 import { tagMarketRegimes } from "./regime.js";
 
@@ -18,6 +23,29 @@ const AXIA_REGIME_TAGS = new Set<MarketRegimeTag>([
   "hl_exhaustion",
   "hl_absorption",
   "hl_v_reversal",
+]);
+
+const PROFITIX_REGIME_TAGS = new Set<MarketRegimeTag>([
+  "eff_continuation",
+  "eff_pause",
+  "eff_trap",
+  "eff_hidden_fight",
+  "cvd4_absorption_bullish",
+  "cvd4_absorption_bearish",
+  "cvd4_exhaustion_bullish",
+  "cvd4_exhaustion_bearish",
+  "vwap_premium",
+  "vwap_discount",
+  "vwap_near_mid",
+  "shape_p",
+  "shape_b",
+  "shape_d",
+  "shape_thin",
+  "session_bias_bull",
+  "session_bias_bear",
+  "session_bias_coil",
+  "approach_willing",
+  "approach_unwilling",
 ]);
 
 /** Quote-volume thresholds (USD notional approx) for liquidity strata. */
@@ -70,6 +98,9 @@ export function tagPaperRegimes(args: {
   changePct24h?: number | null;
   lookback?: number;
   axiaQuality?: AxiaQualityShadowSnapshot | null;
+  profitix?: ProfitixFeatureSnapshot | null;
+  effortResult?: EffortResultSnapshot | null;
+  cvdFourClass?: CvdFourClass | null;
 }): MarketRegimeTag[] {
   const tags = tagMarketRegimes({
     structure: args.structure,
@@ -87,7 +118,40 @@ export function tagPaperRegimes(args: {
       }
     }
   }
-  return [...new Set(tags)];
+  const px = args.profitix;
+  const effort = args.effortResult ?? px?.effortResult;
+  if (effort) {
+    const t = effortResultRegimeTag(effort);
+    if (t && PROFITIX_REGIME_TAGS.has(t)) tags.push(t);
+  }
+  const four = args.cvdFourClass;
+  if (four) {
+    const t = cvdFourClassRegimeTag(four);
+    if (t && PROFITIX_REGIME_TAGS.has(t)) tags.push(t);
+  }
+  if (px?.vwap?.priceVsSession === "premium") tags.push("vwap_premium");
+  if (px?.vwap?.priceVsSession === "discount") tags.push("vwap_discount");
+  if (px?.vwap?.priceVsSession === "near_mid") tags.push("vwap_near_mid");
+  if (px?.profileShape?.shape === "P") tags.push("shape_p");
+  if (px?.profileShape?.shape === "b") tags.push("shape_b");
+  if (px?.profileShape?.shape === "D") tags.push("shape_d");
+  if (px?.profileShape?.shape === "thin") tags.push("shape_thin");
+  if (
+    px?.sessionBias?.bias === "bullish_continuation" ||
+    px?.sessionBias?.bias === "pullback_buy"
+  ) {
+    tags.push("session_bias_bull");
+  }
+  if (
+    px?.sessionBias?.bias === "bearish_continuation" ||
+    px?.sessionBias?.bias === "rally_sell"
+  ) {
+    tags.push("session_bias_bear");
+  }
+  if (px?.sessionBias?.bias === "coil_breakout") tags.push("session_bias_coil");
+  if (px?.approach?.quality === "willing") tags.push("approach_willing");
+  if (px?.approach?.quality === "unwilling") tags.push("approach_unwilling");
+  return [...new Set(tags)].filter((t) => t !== undefined) as MarketRegimeTag[];
 }
 
 export function rangeContextFromTags(

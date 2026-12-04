@@ -74,6 +74,10 @@ export interface FootprintBar {
   cells: FootprintCell[];
   totalDelta: number;
   totalVolume: number;
+  /** Running max signed delta observed while the bar built (Phase 14 HUD). */
+  maxDelta?: number;
+  /** Running min signed delta observed while the bar built (Phase 14 HUD). */
+  minDelta?: number;
   imbalances: FootprintImbalance[];
   absorption: boolean;
   exhaustion: boolean;
@@ -98,12 +102,22 @@ export interface CvdPoint {
   cvd: number;
 }
 
+/** Swing-based CVD taxonomy (Profitix Day 20). Heuristic — not a win rate. */
+export type CvdFourClass =
+  | "absorption_bullish"
+  | "absorption_bearish"
+  | "exhaustion_bullish"
+  | "exhaustion_bearish"
+  | "none";
+
 export interface CvdState {
   symbol: string;
   sessionStart: number;
   cvd: number;
   points: CvdPoint[];
   divergence: "bullish" | "bearish" | "none";
+  /** Phase 14 swing matrix classification (tags always; scoring gated). */
+  fourClass?: CvdFourClass;
   exhaustion: boolean;
   evidence: EvidenceTag[];
 }
@@ -178,6 +192,103 @@ export interface AxiaQualityShadowSnapshot {
   mutatesScores: false;
 }
 
+/** Phase 14 effort×result diagnostic (academy Day 11). */
+export type EffortResultClass =
+  | "continuation"
+  | "pause"
+  | "trap"
+  | "hidden_fight"
+  | "unknown";
+
+export interface EffortResultSnapshot {
+  class: EffortResultClass;
+  relativeVolume: number;
+  rangePct: number;
+  note: string;
+  mutatesScores: false;
+}
+
+export interface VwapSnapshot {
+  sessionVwap: number | null;
+  dailyVwap: number | null;
+  upperBand: number | null;
+  lowerBand: number | null;
+  priceVsSession: "premium" | "discount" | "near_mid" | "unknown";
+  note: string;
+  mutatesScores: false;
+}
+
+export type ApproachQuality = "willing" | "unwilling" | "neutral" | "unknown";
+
+export interface ApproachQualitySnapshot {
+  quality: ApproachQuality;
+  target: "vah" | "val" | "vwap_upper" | "vwap_lower" | "none";
+  note: string;
+  mutatesScores: false;
+}
+
+export type ProfileShapeKind = "P" | "b" | "D" | "thin" | "unknown";
+
+export interface ProfileShapeSnapshot {
+  shape: ProfileShapeKind;
+  note: string;
+  mutatesScores: false;
+}
+
+export type SessionBiasKind =
+  | "bullish_continuation"
+  | "bearish_continuation"
+  | "pullback_buy"
+  | "rally_sell"
+  | "coil_breakout"
+  | "none";
+
+export interface SessionBiasSnapshot {
+  bias: SessionBiasKind;
+  openTercile: "high" | "mid" | "low" | "unknown";
+  pocTercile: "high" | "mid" | "low" | "unknown";
+  closeTercile: "high" | "mid" | "low" | "unknown";
+  note: string;
+  mutatesScores: false;
+}
+
+export interface ImpulseProfileSnapshot {
+  ready: boolean;
+  poc: number | null;
+  nearestLvn: number | null;
+  entryHint: number | null;
+  stopHint: number | null;
+  note: string;
+  mutatesScores: false;
+}
+
+export type IcebergTouchPhase =
+  | "idle"
+  | "watching"
+  | "validated"
+  | "breaking"
+  | "retesting";
+
+export interface IcebergTouchSnapshot {
+  phase: IcebergTouchPhase;
+  side: "bid" | "ask" | "none";
+  level: number | null;
+  touchCount: number;
+  note: string;
+  mutatesScores: false;
+}
+
+/** Phase 14 Profitix feature bundle (shadow by default). */
+export interface ProfitixFeatureSnapshot {
+  effortResult?: EffortResultSnapshot;
+  vwap?: VwapSnapshot;
+  approach?: ApproachQualitySnapshot;
+  profileShape?: ProfileShapeSnapshot;
+  sessionBias?: SessionBiasSnapshot;
+  impulseProfile?: ImpulseProfileSnapshot;
+  icebergTouch?: IcebergTouchSnapshot;
+}
+
 export interface MicrostructureSnapshot {
   iceberg?: IcebergRefillHint;
   leaderLagger?: {
@@ -190,6 +301,8 @@ export interface MicrostructureSnapshot {
   auctionShadow?: AuctionShadowSnapshot;
   /** Phase 13 Axia quality tags (observational only). */
   axiaQuality?: AxiaQualityShadowSnapshot;
+  /** Phase 14 Profitix academy feature shadows. */
+  profitix?: ProfitixFeatureSnapshot;
   commentary?: {
     text: string;
     source: "template";
@@ -492,6 +605,27 @@ export type MarketRegimeTag =
   | "hl_exhaustion"
   | "hl_absorption"
   | "hl_v_reversal"
+  /** Phase 14 Profitix strata (observational unless gates enabled). */
+  | "eff_continuation"
+  | "eff_pause"
+  | "eff_trap"
+  | "eff_hidden_fight"
+  | "cvd4_absorption_bullish"
+  | "cvd4_absorption_bearish"
+  | "cvd4_exhaustion_bullish"
+  | "cvd4_exhaustion_bearish"
+  | "vwap_premium"
+  | "vwap_discount"
+  | "vwap_near_mid"
+  | "shape_p"
+  | "shape_b"
+  | "shape_d"
+  | "shape_thin"
+  | "session_bias_bull"
+  | "session_bias_bear"
+  | "session_bias_coil"
+  | "approach_willing"
+  | "approach_unwilling"
   | "unknown";
 
 /** Phase F paper setup identity for stratified validation. */
@@ -563,6 +697,9 @@ export interface PaperTradeSnapshot {
       highLowFormation: string;
       absorptionPersistence: number;
     };
+    /** Phase 14 Profitix feature shadows frozen at paper open. */
+    profitix?: ProfitixFeatureSnapshot;
+    cvdFourClass?: CvdFourClass;
   };
 }
 
@@ -641,6 +778,14 @@ export interface TradingSignal {
   /** When this setupId first entered a non-watching state. */
   setupOpenedAt: number;
   lifecycleNote?: string;
+  /**
+   * Phase 14 calibration bucket hint from model confidence (not P(win)).
+   * Real calibration waits for Phase 8 sample gates.
+   */
+  calibrationHint?: {
+    bucket: string;
+    note: string;
+  };
 }
 
 export type SizingProfile = "conservative" | "standard" | "aggressive";
@@ -768,6 +913,8 @@ export interface MarketSnapshot {
   scenarios?: ScenarioTreeState;
   /** Phase 11 microstructure heuristics + template commentary. */
   microstructure?: MicrostructureSnapshot;
+  /** Phase 14 Profitix feature shadows (also nested under microstructure.profitix). */
+  profitix?: ProfitixFeatureSnapshot;
   signal?: TradingSignal;
   recentTrades: TradeTick[];
   health: ConnectionHealth;

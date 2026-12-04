@@ -4,8 +4,8 @@ import { DEFAULT_SIGNAL_CONFIG, type SignalEngineConfig } from "../signals.js";
 import { DEFAULT_COST_MODEL, type CostModelConfig } from "./costModel.js";
 
 /** Semver-ish engine label for journal rows. Bump when measurement contract changes. */
-/** Bumped for accuracy RCA: sequential CHoCH, HTF≥1, recent-swing veto, confirm dwell. */
-export const SIGNAL_ENGINE_VERSION = "0.16.4-accuracy-rca";
+/** Phase 14 Profitix P1–P3 shadows/flags (+ OF side hardening). */
+export const SIGNAL_ENGINE_VERSION = "0.17.2-profitix-p123";
 
 /** Phase 8 claim floors — below these, accuracy stays undefined. */
 export const PHASE8_GATES = {

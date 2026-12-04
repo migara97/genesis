@@ -161,6 +161,8 @@ export function syncPaperTradeFromLifecycle(args: {
             mutatesScores: false,
           }
         : null,
+      profitix: args.ofSnapshot?.profitix,
+      cvdFourClass: args.ofSnapshot?.cvdFourClass,
     });
     const ofSnapshot: PaperTradeSnapshot["ofSnapshot"] = {
       ...args.ofSnapshot,

@@ -36,6 +36,8 @@ export function buildFootprintBar(
   let close = trades[0]!.price;
   let totalDelta = 0;
   let totalVolume = 0;
+  let maxDelta = 0;
+  let minDelta = 0;
 
   for (const t of trades) {
     const px = roundToTick(t.price, options.tickSize);
@@ -45,6 +47,8 @@ export function buildFootprintBar(
     totalVolume += t.quantity;
     const delta = t.buyerAggressor ? t.quantity : -t.quantity;
     totalDelta += delta;
+    maxDelta = Math.max(maxDelta, totalDelta);
+    minDelta = Math.min(minDelta, totalDelta);
     const cell = map.get(px) ?? { price: px, bidVolume: 0, askVolume: 0, trades: 0 };
     if (t.buyerAggressor) cell.askVolume += t.quantity;
     else cell.bidVolume += t.quantity;
@@ -78,6 +82,8 @@ export function buildFootprintBar(
     cells,
     totalDelta,
     totalVolume,
+    maxDelta,
+    minDelta,
     imbalances,
     absorption,
     exhaustion,

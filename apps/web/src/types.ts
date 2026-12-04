@@ -78,6 +78,15 @@ export interface MicrostructureSnapshot {
   };
   auctionShadow?: AuctionShadowSnapshot;
   axiaQuality?: AxiaQualityShadowSnapshot;
+  /** Phase 14 Profitix shadows (gates default off). */
+  profitix?: {
+    effortResult?: { class: string; note: string };
+    vwap?: { priceVsSession: string; sessionVwap: number | null };
+    approach?: { quality: string };
+    profileShape?: { shape: string };
+    sessionBias?: { bias: string };
+    icebergTouch?: { phase: string; touchCount: number };
+  };
   commentary?: {
     text: string;
     source: "template";
@@ -111,6 +120,8 @@ export interface FootprintBar {
   cells: FootprintCell[];
   totalDelta: number;
   totalVolume: number;
+  maxDelta?: number;
+  minDelta?: number;
   imbalances: FootprintImbalance[];
   absorption: boolean;
   exhaustion: boolean;
@@ -124,6 +135,7 @@ export interface CvdState {
   sessionStart?: number;
   cvd: number;
   divergence: string;
+  fourClass?: string;
   exhaustion: boolean;
   points: { timestamp: number; price: number; cvd: number; delta: number }[];
   evidence: { kind: string; note: string }[];

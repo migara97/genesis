@@ -438,6 +438,63 @@ describe("generateSignal", () => {
     assert.ok((signal.entryQualityNotes ?? []).some((n) => /Location OK/i.test(n)));
   });
 
+  it("A+ blocks LONG when the footprint trigger is stacked bid sell aggression", () => {
+    const signal = generateSignal({
+      ...baseLongInput(),
+      lastPrice: 95.2,
+      cvd: {
+        ...baseLongInput().cvd!,
+        divergence: "none",
+      },
+      footprint: {
+        ...baseLongInput().footprint!,
+        totalDelta: 200,
+        imbalances: [
+          { price: 94, side: "bid", ratio: 4, stacked: true, diagonal: false },
+          { price: 94.5, side: "bid", ratio: 4, stacked: true, diagonal: false },
+          { price: 95, side: "bid", ratio: 4, stacked: true, diagonal: false },
+        ],
+      },
+      mtf: {
+        primaryInterval: "5m",
+        frames: [
+          { interval: "4h", trend: "bullish" },
+          { interval: "1h", trend: "bullish" },
+          { interval: "5m", trend: "bullish" },
+          { interval: "1m", trend: "bullish" },
+        ],
+        higherTfBullish: 2,
+        higherTfBearish: 0,
+        higherTfRange: 0,
+        conflictWithPrimary: false,
+        updatedAt: 1,
+      },
+      zones: {
+        symbol: "BTCUSDT",
+        orderBlocks: [
+          {
+            id: "ob1",
+            direction: "bullish",
+            low: 94.5,
+            high: 95.5,
+            createdAt: 1,
+            invalidated: false,
+            definition: "Bullish OB",
+          },
+        ],
+        fairValueGaps: [],
+        recentSweeps: [],
+        evidence: [],
+        updatedAt: 1,
+      },
+    });
+    assert.equal(signal.direction, "WAIT");
+    assert.equal(signal.entryGrade, "WAIT");
+    assert.ok(
+      (signal.entryQualityNotes ?? []).some((n) => /sell aggression \(stacked bid\)/i.test(n)),
+    );
+  });
+
   it("A+ permits LONG when one HTF is bullish and the other is range (mtfMinHigherAgree=1)", () => {
     assert.equal(DEFAULT_SIGNAL_CONFIG.mtfMinHigherAgree, 1);
     const signal = generateSignal({

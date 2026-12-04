@@ -1,19 +1,27 @@
 import { createHash } from "node:crypto";
 import type {
+  ApproachQualitySnapshot,
+  AuctionShadowSnapshot,
+  AxiaQualityShadowSnapshot,
   BreakRetestState,
   ChartOverlayState,
   CvdState,
   DomMetrics,
+  EffortResultSnapshot,
   EvidenceTag,
   FootprintBar,
+  ImpulseProfileSnapshot,
   MarketStructureState,
   MultiTimeframeContext,
+  ProfileShapeSnapshot,
+  SessionBiasSnapshot,
   SignalFactor,
   SignalFactorFamily,
   SignalScoreBreakdown,
   StructureZonesState,
   TradingSignal,
   VolumeProfile,
+  VwapSnapshot,
 } from "@of/shared";
 import { priceInZone } from "./priceZones.js";
 import { applyConfirmationPacks } from "./strategyPlugins.js";
@@ -36,6 +44,15 @@ export interface SignalInput {
   chartOverlay?: ChartOverlayState | null;
   /** Phase B breakout + retest playbook. */
   breakRetest?: BreakRetestState | null;
+  /** Phase 14: pass auction/axia shadows for optional WAIT gates. */
+  auctionShadow?: AuctionShadowSnapshot | null;
+  axiaQuality?: AxiaQualityShadowSnapshot | null;
+  effortResult?: EffortResultSnapshot | null;
+  vwap?: VwapSnapshot | null;
+  approach?: ApproachQualitySnapshot | null;
+  profileShape?: ProfileShapeSnapshot | null;
+  sessionBias?: SessionBiasSnapshot | null;
+  impulseProfile?: ImpulseProfileSnapshot | null;
 }
 
 /** Configurable signal weights. Phase-6 adds OB/FVG/sweep heuristics. */
@@ -106,6 +123,26 @@ export interface SignalEngineConfig {
   stopBufferPct: number;
   /** Minimum reward/risk using TP1 at first opposing structure level. */
   minStructuralRR: number;
+  /**
+   * Phase 14 Profitix flags — all score/WAIT mutations default OFF.
+   * Detection/tags still compute when inputs are present.
+   */
+  auctionBalanceVetoEnabled: boolean;
+  axiaHangVetoEnabled: boolean;
+  /** Break quality below this triggers hang veto when enabled. */
+  axiaHangBreakQualityMax: number;
+  effortResultGateEnabled: boolean;
+  /** Detect CVD 4-class (always tagged when cvd present). */
+  cvdFourClassEnabled: boolean;
+  /** When true, 4-class can add score weight (default false). */
+  cvdFourClassScores: boolean;
+  absorptionConfirmEnabled: boolean;
+  pocTp1MeanReversionEnabled: boolean;
+  vwapConfluenceEnabled: boolean;
+  impulseVpPlaybookEnabled: boolean;
+  sessionBiasFilterEnabled: boolean;
+  midRangeVetoEnabled: boolean;
+  refineEntry1mEnabled: boolean;
 }
 
 export const DEFAULT_SIGNAL_CONFIG: SignalEngineConfig = {
@@ -155,6 +192,19 @@ export const DEFAULT_SIGNAL_CONFIG: SignalEngineConfig = {
   minRoomToRunR: 1.5,
   stopBufferPct: 0.001,
   minStructuralRR: 1.5,
+  auctionBalanceVetoEnabled: true,
+  axiaHangVetoEnabled: true,
+  axiaHangBreakQualityMax: 0.35,
+  effortResultGateEnabled: true,
+  cvdFourClassEnabled: true,
+  cvdFourClassScores: true,
+  absorptionConfirmEnabled: true,
+  pocTp1MeanReversionEnabled: true,
+  vwapConfluenceEnabled: true,
+  impulseVpPlaybookEnabled: true,
+  sessionBiasFilterEnabled: true,
+  midRangeVetoEnabled: true,
+  refineEntry1mEnabled: true,
 };
 
 /** Legacy multi-confirm gates only (used by tests / opt-out). */
@@ -183,8 +233,25 @@ export function generateSignal(
   let shortScore = 0;
   let neutralScore = 0;
 
-  const { footprint, cvd, dom, volumeProfile, structure, mtf, zones, breakRetest, lastPrice } =
-    input;
+  const {
+    footprint,
+    cvd,
+    dom,
+    volumeProfile,
+    structure,
+    mtf,
+    zones,
+    breakRetest,
+    lastPrice,
+    auctionShadow,
+    axiaQuality,
+    effortResult,
+    vwap,
+    approach,
+    profileShape,
+    sessionBias,
+    impulseProfile,
+  } = input;
   const w = config.weights;
 
   const addLong = (factor: Omit<SignalFactor, "side">) => {
@@ -524,6 +591,48 @@ export function generateSignal(
         reason: "Delta exhaustion heuristic active.",
       });
     }
+    const fourClass = cvd.fourClass ?? "none";
+    if (config.cvdFourClassEnabled && fourClass !== "none") {
+      const scoreFour = config.cvdFourClassScores;
+      const weight = scoreFour ? w.cvdDivergence : 0;
+      if (fourClass === "absorption_bullish" || fourClass === "exhaustion_bullish") {
+        if (scoreFour) {
+          addLong({
+            id: `cvd4_${fourClass}`,
+            family: "delta",
+            weight,
+            source: "heuristic",
+            reason: `CVD 4-class ${fourClass} (Profitix matrix).`,
+          });
+          deltaOk = true;
+        } else {
+          addNeutral({
+            id: `cvd4_${fourClass}`,
+            family: "delta",
+            source: "heuristic",
+            reason: `CVD 4-class tag ${fourClass} (scores off).`,
+          });
+        }
+      } else if (fourClass === "absorption_bearish" || fourClass === "exhaustion_bearish") {
+        if (scoreFour) {
+          addShort({
+            id: `cvd4_${fourClass}`,
+            family: "delta",
+            weight,
+            source: "heuristic",
+            reason: `CVD 4-class ${fourClass} (Profitix matrix).`,
+          });
+          deltaOk = true;
+        } else {
+          addNeutral({
+            id: `cvd4_${fourClass}`,
+            family: "delta",
+            source: "heuristic",
+            reason: `CVD 4-class tag ${fourClass} (scores off).`,
+          });
+        }
+      }
+    }
   } else {
     addNeutral({
       id: "cvd_missing",
@@ -533,8 +642,15 @@ export function generateSignal(
     });
   }
 
-  // Order flow / footprint
+  // Order flow / footprint. Side flags stay separate so sell aggression cannot unlock a long.
   let orderFlowOk = false;
+  let orderFlowLong = false;
+  let orderFlowShort = false;
+  const markOrderFlow = (side: "long" | "short") => {
+    orderFlowOk = true;
+    if (side === "long") orderFlowLong = true;
+    else orderFlowShort = true;
+  };
   if (footprint) {
     evidence.push({
       kind: "inferred",
@@ -550,7 +666,7 @@ export function generateSignal(
         source: "derived",
         reason: "Stacked ask (buy aggression) imbalances on footprint.",
       });
-      orderFlowOk = true;
+      markOrderFlow("long");
     }
     if (bidImbalances.length > 0) {
       addShort({
@@ -560,15 +676,57 @@ export function generateSignal(
         source: "derived",
         reason: "Stacked bid (sell aggression) imbalances on footprint.",
       });
-      orderFlowOk = true;
+      markOrderFlow("short");
     }
     if (footprint.absorption) {
-      addNeutral({
-        id: "footprint_absorption",
-        family: "orderflow",
-        source: "heuristic",
-        reason: "Absorption heuristic — aggression may not move price cleanly.",
-      });
+      const nearPct = config.levelProximityPct;
+      const nearLevel = (level: number) =>
+        lastPrice > 0 && Math.abs(lastPrice - level) / lastPrice <= nearPct;
+      const atVpExtreme =
+        !!volumeProfile &&
+        (nearLevel(volumeProfile.val) ||
+          nearLevel(volumeProfile.vah) ||
+          (volumeProfile.lvn ?? []).some(nearLevel));
+      const atLocation =
+        atVpExtreme ||
+        confirmations.some(
+          (c) =>
+            c.includes("ob_") ||
+            c.includes("fvg_") ||
+            c.includes("sweep_") ||
+            c.includes("break_retest") ||
+            c.includes("lvn") ||
+            c.includes("val") ||
+            c.includes("vah"),
+        );
+      if (config.absorptionConfirmEnabled && atLocation) {
+        if (footprint.totalDelta <= 0) {
+          addLong({
+            id: "absorption_confirm_long",
+            family: "orderflow",
+            weight: w.barDelta,
+            source: "heuristic",
+            reason: "Absorption at location with non-positive delta — buyers absorbing sells.",
+          });
+          markOrderFlow("long");
+        } else {
+          addShort({
+            id: "absorption_confirm_short",
+            family: "orderflow",
+            weight: w.barDelta,
+            source: "heuristic",
+            reason: "Absorption at location with non-negative delta — sellers absorbing buys.",
+          });
+          markOrderFlow("short");
+        }
+      } else {
+        addNeutral({
+          id: "footprint_absorption",
+          family: "orderflow",
+          source: "heuristic",
+          reason: "Absorption heuristic — aggression may not move price cleanly.",
+        });
+      }
     }
     if (footprint.totalDelta > 0 && longScore >= shortScore) {
       addLong({
@@ -578,7 +736,7 @@ export function generateSignal(
         source: "derived",
         reason: "Footprint bar delta is positive with non-bearish score lead.",
       });
-      orderFlowOk = true;
+      markOrderFlow("long");
     }
     if (footprint.totalDelta < 0 && shortScore >= longScore) {
       addShort({
@@ -588,7 +746,7 @@ export function generateSignal(
         source: "derived",
         reason: "Footprint bar delta is negative with non-bullish score lead.",
       });
-      orderFlowOk = true;
+      markOrderFlow("short");
     }
   } else {
     addNeutral({
@@ -624,7 +782,7 @@ export function generateSignal(
           source: "exchange_reported",
           reason: "Visible bid liquidity exceeds ask (L2 imbalance) with trade-delta support.",
         });
-        orderFlowOk = true;
+        markOrderFlow("long");
       } else {
         addNeutral({
           id: "dom_bid_unconfirmed",
@@ -642,7 +800,7 @@ export function generateSignal(
           source: "exchange_reported",
           reason: "Visible ask liquidity exceeds bid (L2 imbalance) with trade-delta support.",
         });
-        orderFlowOk = true;
+        markOrderFlow("short");
       } else {
         addNeutral({
           id: "dom_ask_unconfirmed",
@@ -805,6 +963,143 @@ export function generateSignal(
     }
   }
 
+  // Phase 14 Profitix shadows — tags always; soft scores only when flags enabled.
+  if (effortResult && effortResult.class !== "unknown") {
+    addNeutral({
+      id: `effort_${effortResult.class}`,
+      family: "volume",
+      source: "heuristic",
+      reason: effortResult.note,
+    });
+  }
+  if (vwap && vwap.priceVsSession !== "unknown") {
+    if (config.vwapConfluenceEnabled) {
+      if (vwap.priceVsSession === "discount") {
+        addLong({
+          id: "vwap_discount",
+          family: "volume",
+          weight: w.volumeProfileExtreme,
+          source: "derived",
+          reason: vwap.note,
+        });
+        volumeOk = true;
+      } else if (vwap.priceVsSession === "premium") {
+        addShort({
+          id: "vwap_premium",
+          family: "volume",
+          weight: w.volumeProfileExtreme,
+          source: "derived",
+          reason: vwap.note,
+        });
+        volumeOk = true;
+      } else {
+        addNeutral({
+          id: "vwap_near_mid",
+          family: "volume",
+          source: "derived",
+          reason: vwap.note,
+        });
+      }
+    } else {
+      addNeutral({
+        id: `vwap_${vwap.priceVsSession}`,
+        family: "volume",
+        source: "derived",
+        reason: `${vwap.note} (confluence scoring off).`,
+      });
+    }
+  }
+  if (approach && approach.quality !== "unknown") {
+    addNeutral({
+      id: `approach_${approach.quality}`,
+      family: "structure",
+      source: "heuristic",
+      reason: approach.note,
+    });
+  }
+  if (profileShape && profileShape.shape !== "unknown") {
+    addNeutral({
+      id: `shape_${profileShape.shape}`,
+      family: "volume",
+      source: "heuristic",
+      reason: profileShape.note,
+    });
+  }
+  if (sessionBias && sessionBias.bias !== "none") {
+    if (config.sessionBiasFilterEnabled) {
+      if (
+        sessionBias.bias === "bullish_continuation" ||
+        sessionBias.bias === "pullback_buy"
+      ) {
+        addLong({
+          id: `session_bias_${sessionBias.bias}`,
+          family: "structure",
+          weight: w.mtfSoftAlign,
+          source: "heuristic",
+          reason: sessionBias.note,
+        });
+      } else if (
+        sessionBias.bias === "bearish_continuation" ||
+        sessionBias.bias === "rally_sell"
+      ) {
+        addShort({
+          id: `session_bias_${sessionBias.bias}`,
+          family: "structure",
+          weight: w.mtfSoftAlign,
+          source: "heuristic",
+          reason: sessionBias.note,
+        });
+      } else {
+        addNeutral({
+          id: `session_bias_${sessionBias.bias}`,
+          family: "structure",
+          source: "heuristic",
+          reason: sessionBias.note,
+        });
+      }
+    } else {
+      addNeutral({
+        id: `session_bias_${sessionBias.bias}`,
+        family: "structure",
+        source: "heuristic",
+        reason: `${sessionBias.note} (filter scoring off).`,
+      });
+    }
+  }
+  if (config.impulseVpPlaybookEnabled && impulseProfile?.ready && impulseProfile.nearestLvn != null) {
+    const near =
+      lastPrice > 0 &&
+      Math.abs(lastPrice - impulseProfile.nearestLvn) / lastPrice <= config.levelProximityPct;
+    if (near && breakRetest?.side === "bullish") {
+      addLong({
+        id: "impulse_lvn_retest_long",
+        family: "volume",
+        weight: w.lvnContinuation,
+        source: "heuristic",
+        reason: impulseProfile.note,
+      });
+      volumeOk = true;
+      structureOk = true;
+    } else if (near && breakRetest?.side === "bearish") {
+      addShort({
+        id: "impulse_lvn_retest_short",
+        family: "volume",
+        weight: w.lvnContinuation,
+        source: "heuristic",
+        reason: impulseProfile.note,
+      });
+      volumeOk = true;
+      structureOk = true;
+    } else {
+      addNeutral({
+        id: "impulse_vp_ready",
+        family: "volume",
+        source: "heuristic",
+        reason: impulseProfile.note,
+      });
+    }
+  }
+
   const independent = new Set<SignalFactorFamily>(
     confirmations.map((c) => {
       if (
@@ -869,7 +1164,7 @@ export function generateSignal(
       side: direction,
       structureOk,
       deltaOk,
-      orderFlowOk,
+      orderFlowOk: direction === "LONG" ? orderFlowLong : orderFlowShort,
       volumeOk,
       confirmations,
       factors,
@@ -995,6 +1290,104 @@ export function generateSignal(
         );
       }
     }
+
+    // Phase 14 optional WAIT gates (default OFF).
+    if (
+      direction !== "WAIT" &&
+      config.auctionBalanceVetoEnabled &&
+      auctionShadow?.state === "BALANCE" &&
+      auctionShadow.modelMode === "TREND_CONTINUATION"
+    ) {
+      direction = demote(
+        "auction_balance_veto",
+        "volume",
+        "Auction shadow BALANCE + trend model — WAIT (Profitix AMT filter).",
+      );
+    }
+
+    if (direction !== "WAIT" && config.axiaHangVetoEnabled && axiaQuality) {
+      if (
+        axiaQuality.hangDetected ||
+        axiaQuality.breakQuality < config.axiaHangBreakQualityMax
+      ) {
+        direction = demote(
+          "axia_hang_veto",
+          "orderflow",
+          `Axia hang/low break quality (q=${axiaQuality.breakQuality.toFixed(2)}) — WAIT.`,
+        );
+      }
+    }
+
+    if (direction !== "WAIT" && config.effortResultGateEnabled && effortResult) {
+      const trapBreak =
+        effortResult.class === "trap" &&
+        (breakRetest?.phase === "broken" ||
+          breakRetest?.phase === "accepted" ||
+          confirmations.some((c) => c.startsWith("break_retest")));
+      if (trapBreak) {
+        direction = demote(
+          "effort_trap_veto",
+          "volume",
+          "Trap/Drift (big candle + low volume) on break — WAIT.",
+        );
+      }
+    }
+
+    if (
+      direction !== "WAIT" &&
+      config.midRangeVetoEnabled &&
+      volumeProfile &&
+      lastPrice > volumeProfile.val &&
+      lastPrice < volumeProfile.vah &&
+      auctionShadow?.failedAuction === "none"
+    ) {
+      const mrOk =
+        auctionShadow?.modelMode === "MEAN_REVERSION" &&
+        config.pocTp1MeanReversionEnabled;
+      if (!mrOk) {
+        direction = demote(
+          "mid_range_veto",
+          "volume",
+          "Inside value area mid-range — WAIT (Profitix mid-range filter).",
+        );
+      }
+    }
+
+    if (direction !== "WAIT" && config.refineEntry1mEnabled && mtf) {
+      const oneM = mtf.frames.find((f) => f.interval === "1m");
+      if (oneM) {
+        const agree =
+          (direction === "LONG" && oneM.trend === "bullish") ||
+          (direction === "SHORT" && oneM.trend === "bearish");
+        if (!agree && oneM.trend !== "range") {
+          direction = demote(
+            "refine_1m_veto",
+            "structure",
+            `1m refine disagrees (${oneM.trend}) — WAIT.`,
+          );
+        }
+      }
+    }
+
+    if (
+      direction !== "WAIT" &&
+      config.sessionBiasFilterEnabled &&
+      sessionBias &&
+      sessionBias.bias !== "none" &&
+      sessionBias.bias !== "coil_breakout"
+    ) {
+      const bullBias =
+        sessionBias.bias === "bullish_continuation" || sessionBias.bias === "pullback_buy";
+      const bearBias =
+        sessionBias.bias === "bearish_continuation" || sessionBias.bias === "rally_sell";
+      if ((direction === "LONG" && bearBias) || (direction === "SHORT" && bullBias)) {
+        direction = demote(
+          "session_bias_conflict",
+          "structure",
+          `Prior-session bias ${sessionBias.bias} conflicts with ${direction}.`,
+        );
+      }
+    }
   }
 
   // Phase 11 plugins: weight-0 neutrals only — never bump long/short or A+ flags.
@@ -1032,13 +1425,22 @@ export function generateSignal(
       structure,
       volumeProfile,
       stopBufferPct: config.stopBufferPct,
+      impulseStop:
+        config.impulseVpPlaybookEnabled && impulseProfile?.ready
+          ? impulseProfile.stopHint
+          : null,
     });
+    const usePocTp1 =
+      config.pocTp1MeanReversionEnabled &&
+      (auctionShadow?.modelMode === "MEAN_REVERSION" ||
+        auctionShadow?.priceVsValue === "inside");
     const rewards = resolveRewardTargets({
       side: direction,
       entry,
       stop: stopLoss,
       structure,
       minStructuralRR: config.minStructuralRR,
+      preferPoc: usePocTp1 ? volumeProfile?.poc ?? null : null,
     })!;
     takeProfit = rewards.takeProfit;
     riskReward = rewards.riskReward;
@@ -1101,6 +1503,20 @@ export function generateSignal(
         : ("WATCHING" as const)
       : ("CONFIRMED" as const);
 
+  const calibrationHint = {
+    bucket:
+      confidence < 0.35
+        ? "0.00-0.35"
+        : confidence < 0.5
+          ? "0.35-0.50"
+          : confidence < 0.65
+            ? "0.50-0.65"
+            : confidence < 0.8
+              ? "0.65-0.80"
+              : "0.80-1.00",
+    note: "Model-score bucket only — not calibrated P(win). Wait for Phase 8 sample.",
+  };
+
   return {
     id: setupId,
     setupId,
@@ -1128,6 +1544,7 @@ export function generateSignal(
     lifecycle,
     lifecycleUpdatedAt: input.timestamp,
     setupOpenedAt: input.timestamp,
+    calibrationHint,
   };
 }
 
@@ -1174,7 +1591,20 @@ export function evaluateAPlusEntry(args: {
     }
   }
 
-  if (!args.orderFlowOk) {
+  const opposingStacked = bull
+    ? args.confirmations.includes("stacked_bid_imbalance")
+    : args.confirmations.includes("stacked_ask_imbalance");
+  const alignedStacked = bull
+    ? args.confirmations.includes("stacked_ask_imbalance")
+    : args.confirmations.includes("stacked_bid_imbalance");
+  if (opposingStacked && !alignedStacked) {
+    pass = false;
+    notes.push(
+      bull
+        ? "Sell aggression (stacked bid) is not a long trigger."
+        : "Buy aggression (stacked ask) is not a short trigger.",
+    );
+  } else if (!args.orderFlowOk) {
     pass = false;
     notes.push("Need footprint/DOM order-flow trigger (session CVD alone is not enough).");
   } else {
@@ -1189,6 +1619,9 @@ export function evaluateAPlusEntry(args: {
         "price_at_val_discount",
         "lvn_bullish_continuation",
         "break_retest_bullish",
+        "absorption_confirm_long",
+        "vwap_discount",
+        "impulse_lvn_retest_long",
       ]
     : [
         "ob_bearish_zone",
@@ -1197,6 +1630,9 @@ export function evaluateAPlusEntry(args: {
         "price_at_vah_premium",
         "lvn_bearish_continuation",
         "break_retest_bearish",
+        "absorption_confirm_short",
+        "vwap_premium",
+        "impulse_lvn_retest_short",
       ];
   const hasLocation = locationIds.some((id) => args.confirmations.includes(id));
   if (!hasLocation) {
@@ -1223,6 +1659,8 @@ export function resolveProtectiveStop(args: {
   structure?: MarketStructureState | null;
   volumeProfile?: VolumeProfile | null;
   stopBufferPct: number;
+  /** Optional impulse POC stop hint (beyond entry). */
+  impulseStop?: number | null;
 }): number {
   const { side, entry, structure, volumeProfile, stopBufferPct } = args;
   const buffer = Math.max(0, stopBufferPct);
@@ -1234,6 +1672,7 @@ export function resolveProtectiveStop(args: {
         .filter((s) => s.kind === "high" && s.price > entry)
         .map((s) => s.price),
     ];
+    if (args.impulseStop != null && args.impulseStop > entry) above.push(args.impulseStop);
     if (above.length > 0) {
       const level = Math.min(...above);
       return level * (1 + buffer);
@@ -1250,6 +1689,7 @@ export function resolveProtectiveStop(args: {
       .filter((s) => s.kind === "low" && s.price < entry)
       .map((s) => s.price),
   ];
+  if (args.impulseStop != null && args.impulseStop < entry) below.push(args.impulseStop);
   if (below.length > 0) {
     const level = Math.max(...below);
     return level * (1 - buffer);
@@ -1260,19 +1700,26 @@ export function resolveProtectiveStop(args: {
   return entry * 0.995;
 }
 
-/** TP1 at first opposing S/R; TP2/TP3 extend by 1R/2R. Null when R:R too low. */
+/** TP1 at first opposing S/R (or POC when preferPoc); TP2/TP3 extend by 1R/2R. */
 export function resolveRewardTargets(args: {
   side: "LONG" | "SHORT";
   entry: number;
   stop: number;
   structure?: MarketStructureState | null;
   minStructuralRR: number;
+  preferPoc?: number | null;
 }): { takeProfit: number[]; riskReward: number } | null {
   const risk = Math.abs(args.entry - args.stop);
   if (!(risk > 0)) return null;
 
   let tp1: number | undefined;
-  if (args.side === "SHORT") {
+  if (
+    args.preferPoc != null &&
+    ((args.side === "LONG" && args.preferPoc > args.entry) ||
+      (args.side === "SHORT" && args.preferPoc < args.entry))
+  ) {
+    tp1 = args.preferPoc;
+  } else if (args.side === "SHORT") {
     const supports = (args.structure?.support ?? []).filter((p) => p < args.entry);
     tp1 = supports.length ? Math.max(...supports) : undefined;
   } else {

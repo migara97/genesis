@@ -1,17 +1,25 @@
 import { EventEmitter } from "node:events";
 import { createMarketDataAdapter, type ExchangeMarketDataAdapter } from "@of/exchange";
 import {
+  advanceIcebergTouch,
   applyTradeToCvd,
   analyzeMarketStructure,
   buildCommentary,
   buildFootprintBar,
   buildMultiTimeframeContext,
   buildVolumeProfile,
+  computeApproachQuality,
   computeAuctionShadow,
   computeAxiaQualityShadow,
   computeDomMetrics,
+  computeEffortResult,
+  computeImpulseProfile,
   computeLeaderLagger,
+  computeProfileShape,
+  computeSessionBias,
+  computeVwapSnapshot,
   createCvdState,
+  createIcebergTouchState,
   advanceBreakRetest,
   advanceScenarioTree,
   applySignalLifecycle,
@@ -19,12 +27,14 @@ import {
   detectIcebergRefill,
   detectStructureZones,
   generateSignal,
+  priorUtcSessionOhlc,
   MTF_INTERVALS,
   PRIMARY_INTERVAL,
   resolvePrimaryInterval,
   summarizeTimeframeStructure,
   type DeskPrimaryInterval,
   type IcebergRefillSignal,
+  type IcebergTouchState,
   type LeaderLaggerReport,
 } from "@of/orderflow";
 import type {
@@ -42,6 +52,7 @@ import type {
   MicrostructureSnapshot,
   MultiTimeframeContext,
   OrderBookSnapshot,
+  ProfitixFeatureSnapshot,
   ScenarioTreeState,
   StructureZonesState,
   TradeTick,
@@ -59,6 +70,7 @@ import {
   syncPaperTradeFromLifecycle,
   updateOpenPaperTradesByPrice,
 } from "./validation/paperLedger.js";
+import { archiveDomSnapshot } from "./validation/domArchive.js";
 import { archiveTradeTick } from "./validation/tapeArchive.js";
 
 /** Candle limits per TF — keep HTF lighter to limit REST load. */
@@ -112,6 +124,9 @@ interface SymbolState {
   leaderLagger?: LeaderLaggerReport;
   auctionShadow?: AuctionShadowSnapshot;
   axiaQuality?: AxiaQualityShadowSnapshot;
+  /** Phase 14 Profitix feature shadows. */
+  profitix?: ProfitixFeatureSnapshot;
+  icebergTouch?: IcebergTouchState;
   microstructure?: MicrostructureSnapshot;
   lastPrice: number;
   primaryInterval: DeskPrimaryInterval;
@@ -190,6 +205,7 @@ export class MarketHub extends EventEmitter {
         footprintHistory: [],
         footprintBuffer: [],
         footprintOpen: Date.now(),
+        icebergTouch: createIcebergTouchState(),
         candles: [],
         candlesByInterval: new Map(),
         lastPrice: 0,
@@ -539,6 +555,7 @@ export class MarketHub extends EventEmitter {
       breakRetest: s.breakRetest,
       scenarios: s.scenarios,
       microstructure: s.microstructure,
+      profitix: s.profitix,
       signal: s.signal,
       recentTrades: s.trades.slice(-80),
       health: s.health,
@@ -658,6 +675,7 @@ export class MarketHub extends EventEmitter {
       };
     }
     if (state.dom.mid) state.lastPrice = state.dom.mid;
+    archiveDomSnapshot(book);
     this.recomputeMicrostructure(book.symbol);
     this.recomputeSignal(book.symbol);
     this.publish(book.symbol);
@@ -689,6 +707,66 @@ export class MarketHub extends EventEmitter {
     }
   }
 
+  private recomputeProfitix(symbol: string): void {
+    const state = this.states.get(symbol);
+    if (!state || !state.lastPrice) return;
+    const lastCandle = state.candles[state.candles.length - 1];
+    const vwap = computeVwapSnapshot({
+      lastPrice: state.lastPrice,
+      sessionTrades: state.sessionTrades,
+      dailyCandles: state.candlesByInterval.get("1h") ?? state.candles,
+    });
+    const effortResult = computeEffortResult({
+      footprint: state.footprint,
+      recentFootprints: state.footprintHistory,
+      candles: state.candles,
+    });
+    const approach = computeApproachQuality({
+      lastPrice: state.lastPrice,
+      candles: state.candles,
+      volumeProfile: state.volumeProfile,
+      vwap,
+    });
+    const profileShape = computeProfileShape(state.volumeProfile);
+    const prior = priorUtcSessionOhlc(state.candles);
+    const sessionBias = computeSessionBias({
+      priorOpen: prior?.open,
+      priorHigh: prior?.high,
+      priorLow: prior?.low,
+      priorClose: prior?.close,
+      priorPoc: state.volumeProfile?.poc,
+    });
+    const impulseProfile = computeImpulseProfile({
+      symbol,
+      tickSize: this.tickSize(symbol),
+      trades: state.sessionTrades,
+      breakRetest: state.breakRetest,
+      valueAreaFraction: config.valueAreaFraction,
+    });
+    const touchBase = state.icebergTouch ?? createIcebergTouchState();
+    const bidWall = state.dom?.largeBidLevels?.[0]?.price ?? null;
+    const askWall = state.dom?.largeAskLevels?.[0]?.price ?? null;
+    const advanced = advanceIcebergTouch({
+      state: touchBase,
+      lastPrice: state.lastPrice,
+      candleHigh: lastCandle?.high ?? state.lastPrice,
+      candleLow: lastCandle?.low ?? state.lastPrice,
+      candleClose: lastCandle?.close ?? state.lastPrice,
+      bidWall,
+      askWall,
+    });
+    state.icebergTouch = advanced.state;
+    state.profitix = {
+      effortResult,
+      vwap,
+      approach,
+      profileShape,
+      sessionBias,
+      impulseProfile,
+      icebergTouch: advanced.snapshot,
+    };
+  }
+
   private recomputeMicrostructure(symbol: string): void {
     const state = this.states.get(symbol);
     if (!state) return;
@@ -709,6 +787,7 @@ export class MarketHub extends EventEmitter {
       breakRetest: state.breakRetest,
       barIndex: Math.max(0, state.candles.length - 1),
     });
+    this.recomputeProfitix(symbol);
     const commentary = buildCommentary({
       signal: state.signal,
       iceberg: state.iceberg,
@@ -737,6 +816,7 @@ export class MarketHub extends EventEmitter {
         : undefined,
       auctionShadow: state.auctionShadow,
       axiaQuality: state.axiaQuality,
+      profitix: state.profitix,
       commentary: {
         text: commentary.text,
         source: "template",
@@ -848,7 +928,14 @@ export class MarketHub extends EventEmitter {
     const state = this.states.get(symbol);
     if (!state) return;
     state.volumeProfile =
-      buildVolumeProfile(symbol, state.sessionTrades, this.tickSize(symbol)) ??
+      buildVolumeProfile(
+        symbol,
+        state.sessionTrades,
+        this.tickSize(symbol),
+        undefined,
+        undefined,
+        config.valueAreaFraction,
+      ) ??
       undefined;
     this.recomputeChartOverlay(symbol);
   }
@@ -1031,6 +1118,7 @@ export class MarketHub extends EventEmitter {
     // Advance playbook on each signal pass so OF updates can accept/fail retests.
     this.recomputeBreakRetest(symbol);
     const previous = state.signal;
+    this.recomputeProfitix(symbol);
     const candidate = generateSignal({
       symbol,
       lastPrice: state.lastPrice,
@@ -1044,6 +1132,14 @@ export class MarketHub extends EventEmitter {
       zones: state.zones,
       chartOverlay: state.chartOverlay,
       breakRetest: state.breakRetest,
+      auctionShadow: state.auctionShadow,
+      axiaQuality: state.axiaQuality,
+      effortResult: state.profitix?.effortResult,
+      vwap: state.profitix?.vwap,
+      approach: state.profitix?.approach,
+      profileShape: state.profitix?.profileShape,
+      sessionBias: state.profitix?.sessionBias,
+      impulseProfile: state.profitix?.impulseProfile,
     });
     state.signal = applySignalLifecycle(previous, candidate, state.lastPrice, now);
     try {
@@ -1122,6 +1218,8 @@ export class MarketHub extends EventEmitter {
                 absorptionPersistence: state.axiaQuality.absorptionPersistence,
               }
             : undefined,
+          profitix: state.profitix,
+          cvdFourClass: state.cvd?.fourClass,
         },
       });
       const lifecycleChanged =

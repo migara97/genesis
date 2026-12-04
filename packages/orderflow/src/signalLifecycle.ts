@@ -24,6 +24,11 @@ export interface LifecycleConfig {
   confirmDwellMs: number;
   /** Phase 12 partial scale-out. */
   scaleOut?: ScaleOutConfig;
+  /**
+   * Phase 14: invalidate ACTIVE/CONFIRMED when opposing CVD-4 / absorption
+   * factors appear on the fresh candidate (default OFF).
+   */
+  ofInvalidationExitEnabled?: boolean;
 }
 
 export const DEFAULT_LIFECYCLE_CONFIG: LifecycleConfig = {
@@ -37,6 +42,7 @@ export const DEFAULT_LIFECYCLE_CONFIG: LifecycleConfig = {
     fractions: [0.5, 0.3, 0.2],
     fullCloseAtTp1: false,
   },
+  ofInvalidationExitEnabled: true,
 };
 
 const TERMINAL: ReadonlySet<SignalLifecycle> = new Set([
@@ -223,6 +229,22 @@ function continueSetup(
       ? newlyHit.map((t) => `Structure ${shortKind(t.kind)} touched @ ${t.price}`).join("; ")
       : undefined;
 
+  if (
+    config.ofInvalidationExitEnabled &&
+    (previous.lifecycle === "ACTIVE" || previous.lifecycle === "CONFIRMED")
+  ) {
+    const ofExit = opposingOrderFlowInvalidation(side, candidate);
+    if (ofExit) {
+      return withLifecycle(
+        mergeDirectional(previous, candidate, openedAt, taggedTargets),
+        "INVALIDATED",
+        now,
+        openedAt,
+        ofExit,
+      );
+    }
+  }
+
   if (stop != null) {
     if (side === "LONG" && price <= stop) {
       return withLifecycle(
@@ -401,6 +423,32 @@ function hasOpposingChoch(signal: TradingSignal, side: "LONG" | "SHORT"): boolea
   if (side === "LONG" && (text.includes("bearish") || text.includes("(bear"))) return true;
   if (side === "SHORT" && (text.includes("bullish") || text.includes("(bull"))) return true;
   return false;
+}
+
+function opposingOrderFlowInvalidation(
+  side: "LONG" | "SHORT",
+  candidate: TradingSignal,
+): string | null {
+  const ids = new Set([
+    ...candidate.confirmations,
+    ...(candidate.score?.factors ?? []).map((f) => f.id),
+  ]);
+  if (side === "LONG") {
+    if (
+      ids.has("cvd4_absorption_bearish") ||
+      ids.has("cvd4_exhaustion_bearish") ||
+      ids.has("absorption_confirm_short")
+    ) {
+      return "Opposing order-flow (bearish CVD-4/absorption) invalidated LONG.";
+    }
+  } else if (
+    ids.has("cvd4_absorption_bullish") ||
+    ids.has("cvd4_exhaustion_bullish") ||
+    ids.has("absorption_confirm_long")
+  ) {
+    return "Opposing order-flow (bullish CVD-4/absorption) invalidated SHORT.";
+  }
+  return null;
 }
 
 function invalidateReason(previous: TradingSignal, candidate: TradingSignal): string {

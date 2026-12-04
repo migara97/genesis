@@ -342,6 +342,24 @@ export default function App() {
                   : "-"}{" "}
                 (P13 observational)
               </span>
+              <span className="muted">Profitix</span>
+              <span>
+                {snap?.microstructure?.profitix
+                  ? [
+                      snap.microstructure.profitix.effortResult?.class,
+                      snap.microstructure.profitix.vwap?.priceVsSession,
+                      snap.microstructure.profitix.profileShape?.shape
+                        ? `shape ${snap.microstructure.profitix.profileShape.shape}`
+                        : null,
+                      snap.microstructure.profitix.sessionBias?.bias,
+                      snap.microstructure.profitix.approach?.quality,
+                      snap.microstructure.profitix.icebergTouch?.phase,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ") || "-"
+                  : "-"}{" "}
+                (P14 observational)
+              </span>
             </div>
             {snap?.microstructure?.commentary?.text ? (
               <p className="disclaimer" style={{ marginBottom: 8 }}>

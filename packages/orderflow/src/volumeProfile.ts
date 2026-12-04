@@ -7,6 +7,8 @@ export function buildVolumeProfile(
   tickSize: number,
   from?: number,
   to?: number,
+  /** Value area fraction; default 0.70 (academy often uses 0.68). */
+  valueAreaFraction = 0.7,
 ): VolumeProfile | null {
   if (trades.length === 0) return null;
   const start = from ?? trades[0]!.timestamp;
@@ -28,7 +30,8 @@ export function buildVolumeProfile(
 
   const totalVolume = levels.reduce((s, l) => s + l.volume, 0);
   const pocLevel = levels.reduce((best, l) => (l.volume > best.volume ? l : best), levels[0]!);
-  const { vah, val } = valueArea(levels, totalVolume, 0.7);
+  const vaPct = valueAreaFraction > 0 && valueAreaFraction < 1 ? valueAreaFraction : 0.7;
+  const { vah, val } = valueArea(levels, totalVolume, vaPct);
   const volumes = levels.map((l) => l.volume).sort((a, b) => a - b);
   const hvnThresh = percentile(volumes, 0.8);
   const lvnThresh = percentile(volumes, 0.2);

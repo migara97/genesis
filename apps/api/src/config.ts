@@ -27,6 +27,10 @@ const schema = z.object({
   /** Phase 10: disable TLS verify — local MITM only, never default on. */
   TLS_INSECURE: z.string().optional().default(""),
   LOG_LEVEL: z.string().default("info"),
+  /** Phase 14: archive top-N L2 book snapshots when "1". */
+  DOM_ARCHIVE: z.string().optional().default(""),
+  /** Phase 14: value area fraction for session VP (default 0.70; academy 0.68). */
+  VALUE_AREA_FRACTION: z.coerce.number().default(0.7),
 });
 
 const env = schema.parse(process.env);
@@ -52,6 +56,12 @@ export const config = {
   tlsInsecure:
     env.TLS_INSECURE === "1" || env.TLS_INSECURE.toLowerCase() === "true",
   logLevel: env.LOG_LEVEL,
+  domArchive:
+    env.DOM_ARCHIVE === "1" || env.DOM_ARCHIVE.toLowerCase() === "true",
+  valueAreaFraction:
+    env.VALUE_AREA_FRACTION > 0 && env.VALUE_AREA_FRACTION < 1
+      ? env.VALUE_AREA_FRACTION
+      : 0.7,
   tickSizeFor(symbol: string): number {
     if (symbol.startsWith("BTC")) return Number(process.env.TICK_SIZE_BTC ?? 0.1);
     if (symbol.startsWith("ETH")) return Number(process.env.TICK_SIZE_ETH ?? 0.01);

@@ -63,6 +63,16 @@
 - [x] `docs/PHASE13_AXIA_QUALITY.md` + unit tests
 - [ ] Optional WAIT veto from break_q_low / hang — **deferred** until claimable underperformance + human unlock
 
+## Phase 14 — Profitix P1–P3 (shadow-first)
+- [x] Effort×result, CVD 4-class, absorption confirm flags, auction/axia WAIT flags
+- [x] POC TP1 mean-reversion flag; mid-range / session-bias / 1m refine flags
+- [x] VWAP, approach quality, profile shapes, impulse VP, session Open/POC/Close bias
+- [x] Iceberg multi-touch SM; footprint min/max delta; VA fraction config
+- [x] DOM archive hook (`DOM_ARCHIVE=1`)
+- [x] Lifecycle OF invalidation exit flag; calibrationHint on signals
+- [x] Paper strata tags + `docs/PHASE14_PROFITIX_P123.md`
+- [ ] Enable WAIT flags only after Phase 8 claimable strata comparison
+
 ## Phase 2 — Advanced Microstructure (legacy; covered by Phase 11)
 - [x] Iceberg / refill heuristics with confidence bands
 - [x] Multi-symbol correlation / leader-lagger

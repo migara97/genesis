@@ -269,3 +269,20 @@ CREATE TABLE IF NOT EXISTS trade_tape (
 
 CREATE INDEX IF NOT EXISTS idx_trade_tape_lookup
   ON trade_tape(exchange, symbol, timestamp);
+
+-- Phase 14: optional L2 book archive (enable with DOM_ARCHIVE=1).
+CREATE TABLE IF NOT EXISTS dom_tape (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  exchange TEXT NOT NULL,
+  symbol TEXT NOT NULL,
+  timestamp INTEGER NOT NULL,
+  best_bid REAL,
+  best_ask REAL,
+  mid REAL,
+  imbalance REAL,
+  bids_json TEXT NOT NULL,
+  asks_json TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dom_tape_lookup
+  ON dom_tape(exchange, symbol, timestamp);
