@@ -1,9 +1,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_SIGNAL_CONFIG, STANDARD_SIGNAL_CONFIG, generateSignal } from "./signals.js";
+import {
+  A_PLUS_SIGNAL_CONFIG,
+  DEFAULT_SIGNAL_CONFIG,
+  STANDARD_SIGNAL_CONFIG,
+  generateSignal,
+} from "./signals.js";
 import type { SignalInput } from "./signals.js";
 
 const std = STANDARD_SIGNAL_CONFIG;
+const aPlus = A_PLUS_SIGNAL_CONFIG;
 
 function baseLongInput(): SignalInput {
   return {
@@ -387,8 +393,13 @@ describe("generateSignal", () => {
     assert.ok(signal.score.factors.some((f) => f.id === "sweep_ssl_reclaim" && f.source === "heuristic"));
   });
 
+  it("Phase 8 baseline default is standard entry (A+ opt-in)", () => {
+    assert.equal(DEFAULT_SIGNAL_CONFIG.entryQuality, "standard");
+    assert.equal(aPlus.entryQuality, "a_plus");
+  });
+
   it("A+ demotes standard LONG without HTF/location to WAIT", () => {
-    const signal = generateSignal(baseLongInput()); // default a_plus
+    const signal = generateSignal(baseLongInput(), aPlus);
     assert.equal(signal.direction, "WAIT");
     assert.equal(signal.entryGrade, "WAIT");
     assert.ok(signal.score.factors.some((f) => f.id === "a_plus_gate_failed"));
@@ -396,42 +407,45 @@ describe("generateSignal", () => {
   });
 
   it("A+ confirms LONG when HTF + OF + location align", () => {
-    const signal = generateSignal({
-      ...baseLongInput(),
-      lastPrice: 95.2,
-      mtf: {
-        primaryInterval: "15m",
-        frames: [
-          { interval: "4h", trend: "bullish" },
-          { interval: "1h", trend: "bullish" },
-          { interval: "15m", trend: "bullish" },
-          { interval: "5m", trend: "bullish" },
-        ],
-        higherTfBullish: 1,
-        higherTfBearish: 0,
-        higherTfRange: 0,
-        conflictWithPrimary: false,
-        updatedAt: 1,
+    const signal = generateSignal(
+      {
+        ...baseLongInput(),
+        lastPrice: 95.2,
+        mtf: {
+          primaryInterval: "15m",
+          frames: [
+            { interval: "4h", trend: "bullish" },
+            { interval: "1h", trend: "bullish" },
+            { interval: "15m", trend: "bullish" },
+            { interval: "5m", trend: "bullish" },
+          ],
+          higherTfBullish: 1,
+          higherTfBearish: 0,
+          higherTfRange: 0,
+          conflictWithPrimary: false,
+          updatedAt: 1,
+        },
+        zones: {
+          symbol: "BTCUSDT",
+          orderBlocks: [
+            {
+              id: "ob1",
+              direction: "bullish",
+              low: 94.5,
+              high: 95.5,
+              createdAt: 1,
+              invalidated: false,
+              definition: "Bullish OB",
+            },
+          ],
+          fairValueGaps: [],
+          recentSweeps: [],
+          evidence: [],
+          updatedAt: 1,
+        },
       },
-      zones: {
-        symbol: "BTCUSDT",
-        orderBlocks: [
-          {
-            id: "ob1",
-            direction: "bullish",
-            low: 94.5,
-            high: 95.5,
-            createdAt: 1,
-            invalidated: false,
-            definition: "Bullish OB",
-          },
-        ],
-        fairValueGaps: [],
-        recentSweeps: [],
-        evidence: [],
-        updatedAt: 1,
-      },
-    });
+      aPlus,
+    );
     assert.equal(signal.direction, "LONG");
     assert.equal(signal.entryGrade, "A+");
     assert.ok((signal.entryQualityNotes ?? []).some((n) => /HTF permission OK/i.test(n)));
@@ -439,56 +453,59 @@ describe("generateSignal", () => {
   });
 
   it("A+ blocks LONG when the footprint trigger is stacked bid sell aggression", () => {
-    const signal = generateSignal({
-      ...baseLongInput(),
-      lastPrice: 95.2,
-      cvd: {
-        ...baseLongInput().cvd!,
-        divergence: "none",
+    const signal = generateSignal(
+      {
+        ...baseLongInput(),
+        lastPrice: 95.2,
+        cvd: {
+          ...baseLongInput().cvd!,
+          divergence: "none",
+        },
+        footprint: {
+          ...baseLongInput().footprint!,
+          totalDelta: 200,
+          imbalances: [
+            { price: 94, side: "bid", ratio: 4, stacked: true, diagonal: false },
+            { price: 94.5, side: "bid", ratio: 4, stacked: true, diagonal: false },
+            { price: 95, side: "bid", ratio: 4, stacked: true, diagonal: false },
+          ],
+        },
+        mtf: {
+          primaryInterval: "5m",
+          frames: [
+            { interval: "4h", trend: "bullish" },
+            { interval: "1h", trend: "bullish" },
+            { interval: "15m", trend: "bullish" },
+            { interval: "5m", trend: "bullish" },
+            { interval: "1m", trend: "bullish" },
+          ],
+          higherTfBullish: 1,
+          higherTfBearish: 0,
+          higherTfRange: 0,
+          conflictWithPrimary: false,
+          updatedAt: 1,
+        },
+        zones: {
+          symbol: "BTCUSDT",
+          orderBlocks: [
+            {
+              id: "ob1",
+              direction: "bullish",
+              low: 94.5,
+              high: 95.5,
+              createdAt: 1,
+              invalidated: false,
+              definition: "Bullish OB",
+            },
+          ],
+          fairValueGaps: [],
+          recentSweeps: [],
+          evidence: [],
+          updatedAt: 1,
+        },
       },
-      footprint: {
-        ...baseLongInput().footprint!,
-        totalDelta: 200,
-        imbalances: [
-          { price: 94, side: "bid", ratio: 4, stacked: true, diagonal: false },
-          { price: 94.5, side: "bid", ratio: 4, stacked: true, diagonal: false },
-          { price: 95, side: "bid", ratio: 4, stacked: true, diagonal: false },
-        ],
-      },
-      mtf: {
-        primaryInterval: "5m",
-        frames: [
-          { interval: "4h", trend: "bullish" },
-          { interval: "1h", trend: "bullish" },
-          { interval: "15m", trend: "bullish" },
-          { interval: "5m", trend: "bullish" },
-          { interval: "1m", trend: "bullish" },
-        ],
-        higherTfBullish: 1,
-        higherTfBearish: 0,
-        higherTfRange: 0,
-        conflictWithPrimary: false,
-        updatedAt: 1,
-      },
-      zones: {
-        symbol: "BTCUSDT",
-        orderBlocks: [
-          {
-            id: "ob1",
-            direction: "bullish",
-            low: 94.5,
-            high: 95.5,
-            createdAt: 1,
-            invalidated: false,
-            definition: "Bullish OB",
-          },
-        ],
-        fairValueGaps: [],
-        recentSweeps: [],
-        evidence: [],
-        updatedAt: 1,
-      },
-    });
+      aPlus,
+    );
     assert.equal(signal.direction, "WAIT");
     assert.equal(signal.entryGrade, "WAIT");
     assert.ok(
@@ -498,83 +515,89 @@ describe("generateSignal", () => {
 
   it("A+ permits LONG when voting HTF (15m) is bullish (mtfMinHigherAgree=1)", () => {
     assert.equal(DEFAULT_SIGNAL_CONFIG.mtfMinHigherAgree, 1);
-    const signal = generateSignal({
-      ...baseLongInput(),
-      lastPrice: 95.2,
-      mtf: {
-        primaryInterval: "5m",
-        frames: [
-          { interval: "4h", trend: "range" },
-          { interval: "1h", trend: "range" },
-          { interval: "15m", trend: "bullish" },
-          { interval: "5m", trend: "bullish" },
-        ],
-        higherTfBullish: 1,
-        higherTfBearish: 0,
-        higherTfRange: 0,
-        conflictWithPrimary: false,
-        updatedAt: 1,
+    const signal = generateSignal(
+      {
+        ...baseLongInput(),
+        lastPrice: 95.2,
+        mtf: {
+          primaryInterval: "5m",
+          frames: [
+            { interval: "4h", trend: "range" },
+            { interval: "1h", trend: "range" },
+            { interval: "15m", trend: "bullish" },
+            { interval: "5m", trend: "bullish" },
+          ],
+          higherTfBullish: 1,
+          higherTfBearish: 0,
+          higherTfRange: 0,
+          conflictWithPrimary: false,
+          updatedAt: 1,
+        },
+        zones: {
+          symbol: "BTCUSDT",
+          orderBlocks: [
+            {
+              id: "ob1",
+              direction: "bullish",
+              low: 94.5,
+              high: 95.5,
+              createdAt: 1,
+              invalidated: false,
+              definition: "Bullish OB",
+            },
+          ],
+          fairValueGaps: [],
+          recentSweeps: [],
+          evidence: [],
+          updatedAt: 1,
+        },
       },
-      zones: {
-        symbol: "BTCUSDT",
-        orderBlocks: [
-          {
-            id: "ob1",
-            direction: "bullish",
-            low: 94.5,
-            high: 95.5,
-            createdAt: 1,
-            invalidated: false,
-            definition: "Bullish OB",
-          },
-        ],
-        fairValueGaps: [],
-        recentSweeps: [],
-        evidence: [],
-        updatedAt: 1,
-      },
-    });
+      aPlus,
+    );
     assert.equal(signal.direction, "LONG");
     assert.equal(signal.entryGrade, "A+");
   });
 
   it("A+ still blocks when HTF majority conflicts with primary", () => {
-    const signal = generateSignal({
-      ...baseLongInput(),
-      lastPrice: 95.2,
-      mtf: {
-        primaryInterval: "5m",
-        frames: [
-          { interval: "4h", trend: "bullish" },
-          { interval: "1h", trend: "bullish" },
-          { interval: "15m", trend: "bearish" },
-          { interval: "5m", trend: "bullish" },
-        ],
-        higherTfBullish: 0,
-        higherTfBearish: 1,
-        higherTfRange: 0,
-        conflictWithPrimary: true,
-        updatedAt: 1,
+    const signal = generateSignal(
+      {
+        ...baseLongInput(),
+        lastPrice: 95.2,
+        mtf: {
+          primaryInterval: "5m",
+          frames: [
+            { interval: "4h", trend: "bullish" },
+            { interval: "1h", trend: "bullish" },
+            { interval: "15m", trend: "bearish" },
+            { interval: "5m", trend: "bullish" },
+          ],
+          higherTfBullish: 0,
+          higherTfBearish: 1,
+          higherTfRange: 0,
+          conflictWithPrimary: true,
+          updatedAt: 1,
+        },
+        zones: {
+          symbol: "BTCUSDT",
+          orderBlocks: [
+            {
+              id: "ob1",
+              direction: "bullish",
+              low: 94.5,
+              high: 95.5,
+              createdAt: 1,
+              invalidated: false,
+              definition: "Bullish OB",
+            },
+          ],
+          fairValueGaps: [],
+          recentSweeps: [],
+          evidence: [],
+          updatedAt: 1,
+        },
       },
-      zones: {
-        symbol: "BTCUSDT",
-        orderBlocks: [
-          {
-            id: "ob1",
-            direction: "bullish",
-            low: 94.5,
-            high: 95.5,
-            createdAt: 1,
-            invalidated: false,
-            definition: "Bullish OB",
-          },
-        ],
-        fairValueGaps: [],
-        recentSweeps: [],
-        evidence: [],
-        updatedAt: 1,
-      },
-    });
+      aPlus,
+    );
     assert.equal(signal.direction, "WAIT");
     const conflictNote = (signal.entryQualityNotes ?? []).find((n) =>
       /HTF conflicts with primary/i.test(n),
@@ -586,42 +609,45 @@ describe("generateSignal", () => {
   });
 
   it("A+ HTF majority notes name side, need, and voting counts", () => {
-    const signal = generateSignal({
-      ...baseLongInput(),
-      lastPrice: 95.2,
-      mtf: {
-        primaryInterval: "5m",
-        frames: [
-          { interval: "4h", trend: "bullish" },
-          { interval: "1h", trend: "bullish" },
-          { interval: "15m", trend: "range" },
-          { interval: "5m", trend: "bullish" },
-        ],
-        higherTfBullish: 0,
-        higherTfBearish: 0,
-        higherTfRange: 1,
-        conflictWithPrimary: false,
-        updatedAt: 1,
+    const signal = generateSignal(
+      {
+        ...baseLongInput(),
+        lastPrice: 95.2,
+        mtf: {
+          primaryInterval: "5m",
+          frames: [
+            { interval: "4h", trend: "bullish" },
+            { interval: "1h", trend: "bullish" },
+            { interval: "15m", trend: "range" },
+            { interval: "5m", trend: "bullish" },
+          ],
+          higherTfBullish: 0,
+          higherTfBearish: 0,
+          higherTfRange: 1,
+          conflictWithPrimary: false,
+          updatedAt: 1,
+        },
+        zones: {
+          symbol: "BTCUSDT",
+          orderBlocks: [
+            {
+              id: "ob1",
+              direction: "bullish",
+              low: 94.5,
+              high: 95.5,
+              createdAt: 1,
+              invalidated: false,
+              definition: "Bullish OB",
+            },
+          ],
+          fairValueGaps: [],
+          recentSweeps: [],
+          evidence: [],
+          updatedAt: 1,
+        },
       },
-      zones: {
-        symbol: "BTCUSDT",
-        orderBlocks: [
-          {
-            id: "ob1",
-            direction: "bullish",
-            low: 94.5,
-            high: 95.5,
-            createdAt: 1,
-            invalidated: false,
-            definition: "Bullish OB",
-          },
-        ],
-        fairValueGaps: [],
-        recentSweeps: [],
-        evidence: [],
-        updatedAt: 1,
-      },
-    });
+      aPlus,
+    );
     assert.equal(signal.direction, "WAIT");
     const majorityNote = (signal.entryQualityNotes ?? []).find((n) =>
       /HTF majority does not permit/i.test(n),
@@ -743,50 +769,53 @@ describe("generateSignal", () => {
     assert.equal(alignedOnly.deltaOk, false);
     assert.ok(alignedOnly.score.factors.some((f) => f.id === "cvd_negative"));
 
-    const aPlusNoOf = generateSignal({
-      ...baseLongInput(),
-      footprint: {
-        ...baseLongInput().footprint!,
-        totalDelta: 0,
-        imbalances: [],
+    const aPlusNoOf = generateSignal(
+      {
+        ...baseLongInput(),
+        footprint: {
+          ...baseLongInput().footprint!,
+          totalDelta: 0,
+          imbalances: [],
+        },
+        cvd: {
+          ...baseLongInput().cvd!,
+          cvd: 500,
+          divergence: "bullish",
+        },
+        mtf: {
+          primaryInterval: "15m",
+          frames: [
+            { interval: "4h", trend: "bullish" },
+            { interval: "1h", trend: "bullish" },
+            { interval: "15m", trend: "bullish" },
+          ],
+          higherTfBullish: 1,
+          higherTfBearish: 0,
+          higherTfRange: 0,
+          conflictWithPrimary: false,
+          updatedAt: 1,
+        },
+        zones: {
+          symbol: "BTCUSDT",
+          orderBlocks: [
+            {
+              id: "ob1",
+              direction: "bullish",
+              low: 94.5,
+              high: 95.5,
+              createdAt: 1,
+              invalidated: false,
+              definition: "Bullish OB",
+            },
+          ],
+          fairValueGaps: [],
+          recentSweeps: [],
+          evidence: [],
+          updatedAt: 1,
+        },
       },
-      cvd: {
-        ...baseLongInput().cvd!,
-        cvd: 500,
-        divergence: "bullish",
-      },
-      mtf: {
-        primaryInterval: "15m",
-        frames: [
-          { interval: "4h", trend: "bullish" },
-          { interval: "1h", trend: "bullish" },
-          { interval: "15m", trend: "bullish" },
-        ],
-        higherTfBullish: 1,
-        higherTfBearish: 0,
-        higherTfRange: 0,
-        conflictWithPrimary: false,
-        updatedAt: 1,
-      },
-      zones: {
-        symbol: "BTCUSDT",
-        orderBlocks: [
-          {
-            id: "ob1",
-            direction: "bullish",
-            low: 94.5,
-            high: 95.5,
-            createdAt: 1,
-            invalidated: false,
-            definition: "Bullish OB",
-          },
-        ],
-        fairValueGaps: [],
-        recentSweeps: [],
-        evidence: [],
-        updatedAt: 1,
-      },
-    });
+      aPlus,
+    );
     assert.equal(aPlusNoOf.orderFlowOk, false);
     assert.equal(aPlusNoOf.direction, "WAIT");
     assert.ok(
@@ -843,7 +872,7 @@ describe("generateSignal", () => {
         ],
       },
     };
-    const signal = generateSignal(aPlusReady);
+    const signal = generateSignal(aPlusReady, aPlus);
     assert.equal(signal.direction, "LONG");
     assert.equal(signal.entryGrade, "A+");
     assert.equal(
