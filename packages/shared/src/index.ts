@@ -363,8 +363,9 @@ export interface TimeframeStructureSummary {
 }
 
 /**
- * Multi-timeframe context. Higher TFs (4h/1h) confirm or conflict with
- * the primary (5m/15m) structure bias. Trends are derived from candle swings.
+ * Multi-timeframe context. Voting HTF (15m for 5m primary; 1h for 15m primary)
+ * confirms or conflicts with the primary structure bias. 4h/1h stay in frames
+ * as optional context. Trends are derived from candle swings.
  */
 export interface MultiTimeframeContext {
   primaryInterval: string;

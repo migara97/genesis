@@ -52,18 +52,60 @@ describe("classifyRejectionReasons", () => {
       waitSignal({
         entryQualityNotes: [
           "Structure OK.",
-          "HTF majority does not permit this side.",
+          "HTF majority does not permit LONG: need ≥1 bullish voting HTF (15m) with bullish lead; have bull0/bear0/range1 [15m=range].",
           "OF trigger OK.",
           "Location OK.",
         ],
         reasonsAgainst: [
-          "A+ entry filter blocked LONG: Structure OK. | HTF majority does not permit this side.",
+          "A+ entry filter blocked LONG: Structure OK. | HTF majority does not permit LONG: need ≥1 bullish voting HTF (15m).",
         ],
       }),
     );
     const keys = reasons.map((r) => r.key);
     assert.ok(keys.includes("htf_majority"));
     assert.ok(keys.includes("a_plus_gate_failed"));
+  });
+
+  it("maps clearer HTF conflict notes", () => {
+    const reasons = classifyRejectionReasons(
+      waitSignal({
+        entryQualityNotes: [
+          "HTF conflicts with primary: 5m bullish vs voting 15m (15m=bearish; bull0/bear1/range0) — no A+ LONG.",
+        ],
+      }),
+    );
+    assert.ok(reasons.some((r) => r.key === "htf_conflict"));
+  });
+
+  it("does not treat CHoCH pass notes as choch_veto", () => {
+    const legacyPass = classifyRejectionReasons(
+      waitSignal({
+        entryQualityNotes: ["No opposing CHoCH warning."],
+      }),
+    );
+    assert.equal(
+      legacyPass.some((r) => r.key === "choch_veto"),
+      false,
+    );
+
+    const newPass = classifyRejectionReasons(
+      waitSignal({
+        entryQualityNotes: ["CHoCH check OK."],
+      }),
+    );
+    assert.equal(
+      newPass.some((r) => r.key === "choch_veto"),
+      false,
+    );
+  });
+
+  it("maps real opposing CHoCH veto notes", () => {
+    const reasons = classifyRejectionReasons(
+      waitSignal({
+        entryQualityNotes: ["Opposing CHoCH warning present — veto."],
+      }),
+    );
+    assert.ok(reasons.some((r) => r.key === "choch_veto"));
   });
 
   it("maps swing proximity notes", () => {

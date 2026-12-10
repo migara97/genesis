@@ -7,6 +7,7 @@ import {
   analyzeMarketStructure,
   buildMultiTimeframeContext,
   detectBosChoch,
+  higherTimeframesFor,
   midIntervalForPrimary,
   resolvePrimaryInterval,
   softIntervalForPrimary,
@@ -24,20 +25,22 @@ function candle(partial: Partial<Candle> & { openTime: number; high: number; low
 }
 
 describe("buildMultiTimeframeContext", () => {
-  it("defaults primary to 5m desk interval", () => {
+  it("defaults primary to 5m desk interval with teacher HTF stack", () => {
     assert.equal(PRIMARY_INTERVAL, "5m");
     assert.equal(resolvePrimaryInterval("bogus"), "5m");
     assert.equal(softIntervalForPrimary("5m"), "1m");
     assert.equal(softIntervalForPrimary("15m"), "5m");
-    assert.equal(midIntervalForPrimary("5m"), "15m");
+    assert.deepEqual(higherTimeframesFor("5m"), ["15m"]);
+    assert.deepEqual(higherTimeframesFor("15m"), ["1h"]);
+    assert.equal(midIntervalForPrimary("5m"), undefined);
     assert.equal(midIntervalForPrimary("15m"), undefined);
   });
 
-  it("counts higher-TF trends and detects conflict with primary", () => {
+  it("counts voting HTF (1h) for 15m primary and detects conflict", () => {
     const mtf = buildMultiTimeframeContext(
       [
         { interval: "4h", trend: "bearish" },
-        { interval: "1h", trend: "range" },
+        { interval: "1h", trend: "bearish" },
         { interval: "15m", trend: "bullish" },
         { interval: "5m", trend: "bullish" },
         { interval: "1m", trend: "bullish" },
@@ -47,7 +50,7 @@ describe("buildMultiTimeframeContext", () => {
     assert.equal(mtf.primaryInterval, "15m");
     assert.equal(mtf.higherTfBullish, 0);
     assert.equal(mtf.higherTfBearish, 1);
-    assert.equal(mtf.higherTfRange, 1);
+    assert.equal(mtf.higherTfRange, 0);
     assert.equal(mtf.conflictWithPrimary, true);
     assert.deepEqual(
       mtf.frames.map((f) => f.interval),
@@ -55,18 +58,53 @@ describe("buildMultiTimeframeContext", () => {
     );
   });
 
-  it("does not conflict when HTF majority agrees with primary", () => {
+  it("uses 15m as voting HTF for 5m primary and ignores 4h/1h for conflict", () => {
     const mtf = buildMultiTimeframeContext(
       [
         { interval: "4h", trend: "bullish" },
         { interval: "1h", trend: "bullish" },
+        { interval: "15m", trend: "bearish" },
+        { interval: "5m", trend: "bearish" },
+        { interval: "1m", trend: "bearish" },
+      ],
+      "5m",
+    );
+    assert.equal(mtf.primaryInterval, "5m");
+    assert.equal(mtf.higherTfBullish, 0);
+    assert.equal(mtf.higherTfBearish, 1);
+    assert.equal(mtf.conflictWithPrimary, false);
+  });
+
+  it("does not conflict when 15m agrees with 5m primary", () => {
+    const mtf = buildMultiTimeframeContext(
+      [
+        { interval: "4h", trend: "bearish" },
+        { interval: "1h", trend: "bearish" },
+        { interval: "15m", trend: "bullish" },
         { interval: "5m", trend: "bullish" },
       ],
       "5m",
     );
     assert.equal(mtf.conflictWithPrimary, false);
-    assert.equal(mtf.higherTfBullish, 2);
+    assert.equal(mtf.higherTfBullish, 1);
+    assert.equal(mtf.higherTfBearish, 0);
     assert.equal(mtf.primaryInterval, "5m");
+  });
+
+  it("conflicts when 15m opposes 5m primary", () => {
+    const mtf = buildMultiTimeframeContext(
+      [
+        { interval: "4h", trend: "bullish" },
+        { interval: "1h", trend: "bullish" },
+        { interval: "15m", trend: "bullish" },
+        { interval: "5m", trend: "bearish" },
+        { interval: "1m", trend: "bearish" },
+      ],
+      "5m",
+    );
+    assert.equal(mtf.higherTfBullish, 1);
+    assert.equal(mtf.higherTfBearish, 0);
+    assert.equal(mtf.conflictWithPrimary, true);
   });
 });
 

@@ -35,7 +35,8 @@ export function classifyRejectionReasons(signal: TradingSignal): { key: string; 
     else if (/Location missing/i.test(n)) push("location_missing", n);
     else if (/order-flow trigger|session CVD alone/i.test(n)) push("of_trigger", n);
     else if (/Structure not confirmed/i.test(n)) push("structure", n);
-    else if (/Opposing CHoCH/i.test(n)) push("choch_veto", n);
+    // Pass notes like "No opposing CHoCH warning" must NOT count as veto.
+    else if (/Opposing CHoCH warning present/i.test(n)) push("choch_veto", n);
     else if (/Entry within .*swing/i.test(n)) push("swing_proximity", n);
     else if (/Structural R:R below|missing opposing level/i.test(n)) push("room_to_run", n);
     else if (/Data not ready/i.test(n)) push("data_not_ready", n);

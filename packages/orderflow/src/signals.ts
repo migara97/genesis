@@ -25,6 +25,11 @@ import type {
 } from "@of/shared";
 import { priceInZone } from "./priceZones.js";
 import { applyConfirmationPacks } from "./strategyPlugins.js";
+import {
+  higherTimeframesFor,
+  midIntervalForPrimary,
+  softIntervalForPrimary,
+} from "./structure.js";
 import { buildStructureTargets } from "./structureTargets.js";
 
 export interface SignalInput {
@@ -80,7 +85,7 @@ export interface SignalEngineConfig {
   levelProximityPct: number;
   /** Phase 3: DOM L2 pressure only scores when trade delta supports the same side. */
   domRequiresTradeDelta: boolean;
-  /** Minimum directional higher-TF frames (4h/1h) needed to score MTF align. */
+  /** Minimum directional voting-HTF frames needed to score MTF align (15m for 5m primary). */
   mtfMinHigherAgree: number;
   /** Max age (ms) for a sweep to count as recent confirmation. */
   sweepMaxAgeMs: number;
@@ -167,8 +172,9 @@ export const DEFAULT_SIGNAL_CONFIG: SignalEngineConfig = {
   levelProximityPct: 0.0015,
   domRequiresTradeDelta: true,
   /**
-   * ≥1 directional HTF agreeing (4h or 1h). Conflict veto still blocks when the
-   * majority of directional HTFs oppose the primary — ranging HTF no longer denies.
+   * ≥1 directional voting HTF agreeing (15m when primary is 5m; 1h when primary is 15m).
+   * Conflict veto still blocks when directional HTF majority opposes the primary —
+   * ranging HTF no longer denies. 4h/1h are display context only on the 5m desk.
    */
   mtfMinHigherAgree: 1,
   sweepMaxAgeMs: 4 * 60 * 60_000,
@@ -368,9 +374,9 @@ export function generateSignal(
       kind: "inferred",
       note: "Multi-timeframe trends are derived from per-interval candle swings (4h/1h/15m/5m/1m), not exchange-labeled bias.",
     });
-    const softInterval =
-      mtf.primaryInterval === "5m" ? "1m" : mtf.primaryInterval === "15m" ? "5m" : "5m";
-    const midInterval = mtf.primaryInterval === "5m" ? "15m" : undefined;
+    const softInterval = softIntervalForPrimary(mtf.primaryInterval);
+    const midInterval = midIntervalForPrimary(mtf.primaryInterval);
+    const htfLabel = higherTimeframesFor(mtf.primaryInterval).join("/");
     const soft = mtf.frames.find((f) => f.interval === softInterval);
     const mid = midInterval ? mtf.frames.find((f) => f.interval === midInterval) : undefined;
     const primaryTrend =
@@ -385,7 +391,7 @@ export function generateSignal(
         family: "structure",
         weight: w.mtfHigherAlign,
         source: "derived",
-        reason: `Higher TFs lean bullish (${mtf.higherTfBullish}/${mtf.higherTfBullish + mtf.higherTfBearish + mtf.higherTfRange} of 4h/1h).`,
+        reason: `Higher TFs lean bullish (${mtf.higherTfBullish}/${mtf.higherTfBullish + mtf.higherTfBearish + mtf.higherTfRange} of ${htfLabel}).`,
       });
       structureOk = true;
     } else if (
@@ -397,7 +403,7 @@ export function generateSignal(
         family: "structure",
         weight: w.mtfHigherAlign,
         source: "derived",
-        reason: `Higher TFs lean bearish (${mtf.higherTfBearish}/${mtf.higherTfBullish + mtf.higherTfBearish + mtf.higherTfRange} of 4h/1h).`,
+        reason: `Higher TFs lean bearish (${mtf.higherTfBearish}/${mtf.higherTfBullish + mtf.higherTfBearish + mtf.higherTfRange} of ${htfLabel}).`,
       });
       structureOk = true;
     }
@@ -1576,7 +1582,7 @@ export function evaluateAPlusEntry(args: {
     notes.push("MTF context required for A+.");
   } else if (args.mtf.conflictWithPrimary) {
     pass = false;
-    notes.push("HTF conflicts with primary trend — no A+ entry.");
+    notes.push(formatHtfConflictNote(args.side, args.mtf));
   } else {
     const htfOk = bull
       ? args.mtf.higherTfBullish >= args.config.mtfMinHigherAgree &&
@@ -1585,9 +1591,9 @@ export function evaluateAPlusEntry(args: {
         args.mtf.higherTfBearish > args.mtf.higherTfBullish;
     if (!htfOk) {
       pass = false;
-      notes.push("HTF majority does not permit this side.");
+      notes.push(formatHtfMajorityNote(args.side, args.mtf, args.config.mtfMinHigherAgree));
     } else {
-      notes.push("HTF permission OK.");
+      notes.push(formatHtfPermissionOkNote(args.side, args.mtf));
     }
   }
 
@@ -1646,10 +1652,57 @@ export function evaluateAPlusEntry(args: {
     pass = false;
     notes.push("Opposing CHoCH warning present — veto.");
   } else {
-    notes.push("No opposing CHoCH warning.");
+    // Keep wording free of "Opposing CHoCH" so rejection telemetry does not false-count.
+    notes.push("CHoCH check OK.");
   }
 
   return { pass, notes };
+}
+
+/** Voting-HTF snapshot for A+ notes (display only — does not change gates). */
+function votingHtfSnapshot(mtf: MultiTimeframeContext): {
+  voteIntervals: string;
+  voteDetail: string;
+  primaryTrend: string;
+  counts: string;
+} {
+  const voteIntervals = higherTimeframesFor(mtf.primaryInterval);
+  const primary = mtf.frames.find((f) => f.interval === mtf.primaryInterval);
+  const votes = mtf.frames.filter((f) => voteIntervals.includes(f.interval));
+  const voteDetail =
+    votes.map((v) => `${v.interval}=${v.trend}`).join(", ") || "none loaded";
+  return {
+    voteIntervals: voteIntervals.join("/"),
+    voteDetail,
+    primaryTrend: primary?.trend ?? "unknown",
+    counts: `bull${mtf.higherTfBullish}/bear${mtf.higherTfBearish}/range${mtf.higherTfRange}`,
+  };
+}
+
+function formatHtfConflictNote(side: "LONG" | "SHORT", mtf: MultiTimeframeContext): string {
+  const s = votingHtfSnapshot(mtf);
+  return (
+    `HTF conflicts with primary: ${mtf.primaryInterval} ${s.primaryTrend} vs voting ${s.voteIntervals}` +
+    ` (${s.voteDetail}; ${s.counts}) — no A+ ${side}.`
+  );
+}
+
+function formatHtfMajorityNote(
+  side: "LONG" | "SHORT",
+  mtf: MultiTimeframeContext,
+  minAgree: number,
+): string {
+  const s = votingHtfSnapshot(mtf);
+  const need = side === "LONG" ? "bullish" : "bearish";
+  return (
+    `HTF majority does not permit ${side}: need ≥${minAgree} ${need} voting HTF` +
+    ` (${s.voteIntervals}) with ${need} lead; have ${s.counts} [${s.voteDetail}].`
+  );
+}
+
+function formatHtfPermissionOkNote(side: "LONG" | "SHORT", mtf: MultiTimeframeContext): string {
+  const s = votingHtfSnapshot(mtf);
+  return `HTF permission OK for ${side}: voting ${s.voteIntervals} [${s.voteDetail}] (${s.counts}).`;
 }
 
 /** Protective stop: nearest swing/S/R beyond entry + buffer, else VP, else fixed pct. */

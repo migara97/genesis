@@ -6,9 +6,12 @@ import type {
   TimeframeStructureSummary,
 } from "@of/shared";
 
-/** Higher timeframes used for HTF confirmation (excludes primary and soft LTF). */
-export const HIGHER_TIMEFRAMES = ["4h", "1h"] as const;
-/** Full MTF set: HTF + mid + primary + soft LTF. (1d is not used for HTF voting.) */
+/**
+ * Legacy alias — prefer higherTimeframesFor(primary).
+ * Teacher desk: trade 15m/5m/1m; 4h/1h are context only (shown, not voting).
+ */
+export const HIGHER_TIMEFRAMES = ["15m"] as const;
+/** Full MTF set for display. 4h/1h stay visible as optional context. */
 export const MTF_INTERVALS = ["4h", "1h", "15m", "5m", "1m"] as const;
 /** Desk default primary (alt 5m workflow). Selectable at runtime via hub. */
 export const PRIMARY_INTERVAL = "5m";
@@ -16,16 +19,27 @@ export const PRIMARY_INTERVAL = "5m";
 export const ALLOWED_PRIMARY_INTERVALS = ["5m", "15m"] as const;
 export type DeskPrimaryInterval = (typeof ALLOWED_PRIMARY_INTERVALS)[number];
 
+/**
+ * HTF used for align score + conflict veto (not the optional 4h/1h context).
+ * - 5m primary → 15m (teacher stack)
+ * - 15m primary → 1h (nearest higher when trading the 15m chart)
+ */
+export const HIGHER_TIMEFRAMES_FOR_PRIMARY: Record<DeskPrimaryInterval, readonly string[]> = {
+  "5m": ["15m"],
+  "15m": ["1h"],
+};
+
 /** Soft LTF one step below primary. */
 export const SOFT_INTERVAL_FOR_PRIMARY: Record<DeskPrimaryInterval, string> = {
   "5m": "1m",
   "15m": "5m",
 };
 
-/** Mid-TF soft confirm when primary is 5m (15m bridge). */
-export const MID_INTERVAL_FOR_PRIMARY: Partial<Record<DeskPrimaryInterval, string>> = {
-  "5m": "15m",
-};
+/**
+ * Mid-TF soft confirm. Empty for 5m — 15m is already the HTF vote.
+ * (Kept as a map for future mid bridges.)
+ */
+export const MID_INTERVAL_FOR_PRIMARY: Partial<Record<DeskPrimaryInterval, string>> = {};
 
 export function resolvePrimaryInterval(value?: string | null): DeskPrimaryInterval {
   const v = (value ?? PRIMARY_INTERVAL).toLowerCase();
@@ -43,6 +57,12 @@ export function softIntervalForPrimary(primary: string = PRIMARY_INTERVAL): stri
 export function midIntervalForPrimary(primary: string = PRIMARY_INTERVAL): string | undefined {
   const p = resolvePrimaryInterval(primary);
   return MID_INTERVAL_FOR_PRIMARY[p];
+}
+
+/** Voting HTF intervals for the active primary (conflict + A+ permission). */
+export function higherTimeframesFor(primary: string = PRIMARY_INTERVAL): readonly string[] {
+  const p = resolvePrimaryInterval(primary);
+  return HIGHER_TIMEFRAMES_FOR_PRIMARY[p];
 }
 
 export function mtfIntervalsFor(_primary: string = PRIMARY_INTERVAL): readonly string[] {
@@ -220,7 +240,8 @@ export function summarizeTimeframeStructure(
 
 /**
  * Build multi-timeframe alignment context from per-interval structure summaries.
- * Conflict = primary is directional and a majority of non-range HTFs oppose it.
+ * Conflict = primary is directional and a majority of voting HTFs oppose it.
+ * For 5m primary, voting HTF is 15m (4h/1h are display-only context).
  */
 export function buildMultiTimeframeContext(
   frames: TimeframeStructureSummary[],
@@ -228,7 +249,8 @@ export function buildMultiTimeframeContext(
   updatedAt = Date.now(),
 ): MultiTimeframeContext {
   const primary = frames.find((f) => f.interval === primaryInterval);
-  const higher = frames.filter((f) => (HIGHER_TIMEFRAMES as readonly string[]).includes(f.interval));
+  const htfIntervals = higherTimeframesFor(primaryInterval);
+  const higher = frames.filter((f) => htfIntervals.includes(f.interval));
   let higherTfBullish = 0;
   let higherTfBearish = 0;
   let higherTfRange = 0;

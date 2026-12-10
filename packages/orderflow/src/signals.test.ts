@@ -295,7 +295,7 @@ describe("generateSignal", () => {
             { interval: "15m", trend: "bullish" },
             { interval: "5m", trend: "bullish" },
           ],
-          higherTfBullish: 2,
+          higherTfBullish: 1,
           higherTfBearish: 0,
           higherTfRange: 0,
           conflictWithPrimary: false,
@@ -322,7 +322,7 @@ describe("generateSignal", () => {
             { interval: "5m", trend: "range" },
           ],
           higherTfBullish: 0,
-          higherTfBearish: 2,
+          higherTfBearish: 1,
           higherTfRange: 0,
           conflictWithPrimary: true,
           updatedAt: 1,
@@ -407,7 +407,7 @@ describe("generateSignal", () => {
           { interval: "15m", trend: "bullish" },
           { interval: "5m", trend: "bullish" },
         ],
-        higherTfBullish: 2,
+        higherTfBullish: 1,
         higherTfBearish: 0,
         higherTfRange: 0,
         conflictWithPrimary: false,
@@ -460,10 +460,11 @@ describe("generateSignal", () => {
         frames: [
           { interval: "4h", trend: "bullish" },
           { interval: "1h", trend: "bullish" },
+          { interval: "15m", trend: "bullish" },
           { interval: "5m", trend: "bullish" },
           { interval: "1m", trend: "bullish" },
         ],
-        higherTfBullish: 2,
+        higherTfBullish: 1,
         higherTfBearish: 0,
         higherTfRange: 0,
         conflictWithPrimary: false,
@@ -495,7 +496,7 @@ describe("generateSignal", () => {
     );
   });
 
-  it("A+ permits LONG when one HTF is bullish and the other is range (mtfMinHigherAgree=1)", () => {
+  it("A+ permits LONG when voting HTF (15m) is bullish (mtfMinHigherAgree=1)", () => {
     assert.equal(DEFAULT_SIGNAL_CONFIG.mtfMinHigherAgree, 1);
     const signal = generateSignal({
       ...baseLongInput(),
@@ -503,13 +504,14 @@ describe("generateSignal", () => {
       mtf: {
         primaryInterval: "5m",
         frames: [
-          { interval: "4h", trend: "bullish" },
+          { interval: "4h", trend: "range" },
           { interval: "1h", trend: "range" },
+          { interval: "15m", trend: "bullish" },
           { interval: "5m", trend: "bullish" },
         ],
         higherTfBullish: 1,
         higherTfBearish: 0,
-        higherTfRange: 1,
+        higherTfRange: 0,
         conflictWithPrimary: false,
         updatedAt: 1,
       },
@@ -543,12 +545,13 @@ describe("generateSignal", () => {
       mtf: {
         primaryInterval: "5m",
         frames: [
-          { interval: "4h", trend: "bearish" },
-          { interval: "1h", trend: "bearish" },
+          { interval: "4h", trend: "bullish" },
+          { interval: "1h", trend: "bullish" },
+          { interval: "15m", trend: "bearish" },
           { interval: "5m", trend: "bullish" },
         ],
         higherTfBullish: 0,
-        higherTfBearish: 2,
+        higherTfBearish: 1,
         higherTfRange: 0,
         conflictWithPrimary: true,
         updatedAt: 1,
@@ -573,7 +576,60 @@ describe("generateSignal", () => {
       },
     });
     assert.equal(signal.direction, "WAIT");
-    assert.ok((signal.entryQualityNotes ?? []).some((n) => /HTF conflicts/i.test(n)));
+    const conflictNote = (signal.entryQualityNotes ?? []).find((n) =>
+      /HTF conflicts with primary/i.test(n),
+    );
+    assert.ok(conflictNote);
+    assert.match(conflictNote!, /15m=bearish/);
+    assert.match(conflictNote!, /bull0\/bear1/);
+    assert.match(conflictNote!, /no A\+ LONG/);
+  });
+
+  it("A+ HTF majority notes name side, need, and voting counts", () => {
+    const signal = generateSignal({
+      ...baseLongInput(),
+      lastPrice: 95.2,
+      mtf: {
+        primaryInterval: "5m",
+        frames: [
+          { interval: "4h", trend: "bullish" },
+          { interval: "1h", trend: "bullish" },
+          { interval: "15m", trend: "range" },
+          { interval: "5m", trend: "bullish" },
+        ],
+        higherTfBullish: 0,
+        higherTfBearish: 0,
+        higherTfRange: 1,
+        conflictWithPrimary: false,
+        updatedAt: 1,
+      },
+      zones: {
+        symbol: "BTCUSDT",
+        orderBlocks: [
+          {
+            id: "ob1",
+            direction: "bullish",
+            low: 94.5,
+            high: 95.5,
+            createdAt: 1,
+            invalidated: false,
+            definition: "Bullish OB",
+          },
+        ],
+        fairValueGaps: [],
+        recentSweeps: [],
+        evidence: [],
+        updatedAt: 1,
+      },
+    });
+    assert.equal(signal.direction, "WAIT");
+    const majorityNote = (signal.entryQualityNotes ?? []).find((n) =>
+      /HTF majority does not permit/i.test(n),
+    );
+    assert.ok(majorityNote);
+    assert.match(majorityNote!, /does not permit LONG/);
+    assert.match(majorityNote!, /bull0\/bear0\/range1/);
+    assert.match(majorityNote!, /15m=range/);
   });
 
   it("readiness gate WAITs without footprint/VP even with strong SHORT scores", () => {
@@ -706,7 +762,7 @@ describe("generateSignal", () => {
           { interval: "1h", trend: "bullish" },
           { interval: "15m", trend: "bullish" },
         ],
-        higherTfBullish: 2,
+        higherTfBullish: 1,
         higherTfBearish: 0,
         higherTfRange: 0,
         conflictWithPrimary: false,
@@ -747,9 +803,10 @@ describe("generateSignal", () => {
         frames: [
           { interval: "4h", trend: "bullish" },
           { interval: "1h", trend: "bullish" },
+          { interval: "15m", trend: "bullish" },
           { interval: "5m", trend: "bullish" },
         ],
-        higherTfBullish: 2,
+        higherTfBullish: 1,
         higherTfBearish: 0,
         higherTfRange: 0,
         conflictWithPrimary: false,
