@@ -42,8 +42,7 @@ export const DEFAULT_LIFECYCLE_CONFIG: LifecycleConfig = {
     fractions: [0.5, 0.3, 0.2],
     fullCloseAtTp1: false,
   },
-  /** OFF for Phase 8 baseline — let ACTIVE trades resolve via TP/SL; enable after claimable. */
-  ofInvalidationExitEnabled: false,
+  ofInvalidationExitEnabled: true,
 };
 
 const TERMINAL: ReadonlySet<SignalLifecycle> = new Set([

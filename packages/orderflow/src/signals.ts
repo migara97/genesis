@@ -129,8 +129,8 @@ export interface SignalEngineConfig {
   /** Minimum reward/risk using TP1 at first opposing structure level. */
   minStructuralRR: number;
   /**
-   * Phase 14 Profitix flags — WAIT/score mutations default OFF for Phase 8 baseline.
-   * Detection/tags still compute when inputs are present; enable flags after overallClaimable.
+   * Phase 14 Profitix flags — all score/WAIT mutations default OFF.
+   * Detection/tags still compute when inputs are present.
    */
   auctionBalanceVetoEnabled: boolean;
   axiaHangVetoEnabled: boolean;
@@ -178,8 +178,7 @@ export const DEFAULT_SIGNAL_CONFIG: SignalEngineConfig = {
    */
   mtfMinHigherAgree: 1,
   sweepMaxAgeMs: 4 * 60 * 60_000,
-  /** Phase 8 baseline — standard multi-confirm so paper sample can grow; opt into a_plus later. */
-  entryQuality: "standard",
+  entryQuality: "a_plus",
   minIndependent: 2,
   minScore: 2,
   minLead: 1,
@@ -199,32 +198,25 @@ export const DEFAULT_SIGNAL_CONFIG: SignalEngineConfig = {
   minRoomToRunR: 1.5,
   stopBufferPct: 0.001,
   minStructuralRR: 1.5,
-  /** Phase 14 WAIT/score mutators OFF until Phase 8 overallClaimable — enable one at a time after. */
-  auctionBalanceVetoEnabled: false,
-  axiaHangVetoEnabled: false,
+  auctionBalanceVetoEnabled: true,
+  axiaHangVetoEnabled: true,
   axiaHangBreakQualityMax: 0.35,
-  effortResultGateEnabled: false,
+  effortResultGateEnabled: true,
   cvdFourClassEnabled: true,
-  cvdFourClassScores: false,
-  absorptionConfirmEnabled: false,
-  pocTp1MeanReversionEnabled: false,
-  vwapConfluenceEnabled: false,
-  impulseVpPlaybookEnabled: false,
-  sessionBiasFilterEnabled: false,
-  midRangeVetoEnabled: false,
-  refineEntry1mEnabled: false,
+  cvdFourClassScores: true,
+  absorptionConfirmEnabled: true,
+  pocTp1MeanReversionEnabled: true,
+  vwapConfluenceEnabled: true,
+  impulseVpPlaybookEnabled: true,
+  sessionBiasFilterEnabled: true,
+  midRangeVetoEnabled: true,
+  refineEntry1mEnabled: true,
 };
 
-/** Explicit standard profile alias (same as Phase 8 baseline defaults). */
+/** Legacy multi-confirm gates only (used by tests / opt-out). */
 export const STANDARD_SIGNAL_CONFIG: SignalEngineConfig = {
   ...DEFAULT_SIGNAL_CONFIG,
   entryQuality: "standard",
-};
-
-/** Selective A+ profile — opt-in after baseline sample; not the Phase 8 default. */
-export const A_PLUS_SIGNAL_CONFIG: SignalEngineConfig = {
-  ...DEFAULT_SIGNAL_CONFIG,
-  entryQuality: "a_plus",
 };
 
 const MODEL_NOTE =

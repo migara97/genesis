@@ -64,7 +64,7 @@ const axiaHang: AxiaQualityShadowSnapshot = {
 };
 
 describe("Phase 14 Profitix gates", () => {
-  it("default flags OFF do not require auction/axia inputs", () => {
+  it("default flags ON do not require auction/axia inputs", () => {
     const signal = generateSignal({
       symbol: "BTC",
       lastPrice: 100,
@@ -85,8 +85,8 @@ describe("Phase 14 Profitix gates", () => {
       },
     });
     assert.ok(signal.calibrationHint?.bucket);
-    assert.equal(DEFAULT_SIGNAL_CONFIG.auctionBalanceVetoEnabled, false);
-    assert.equal(DEFAULT_SIGNAL_CONFIG.axiaHangVetoEnabled, false);
+    assert.equal(DEFAULT_SIGNAL_CONFIG.auctionBalanceVetoEnabled, true);
+    assert.equal(DEFAULT_SIGNAL_CONFIG.axiaHangVetoEnabled, true);
   });
 
   it("auctionBalanceVetoEnabled forces WAIT in BALANCE trend mode", () => {
