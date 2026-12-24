@@ -25,6 +25,8 @@ const schema = z.object({
   FOCUS_ROTATION_MS: z.coerce.number().default(900_000),
   BINANCE_API_KEY: z.string().optional().default(""),
   BINANCE_API_SECRET: z.string().optional().default(""),
+  /** Send LIVE orders to the Binance futures testnet (needs testnet keys). */
+  BINANCE_TESTNET: z.string().optional().default(""),
   ENCRYPTION_KEY: z.string().default("dev-only-change-me"),
   /** Phase 10: path to corporate CA bundle (also sets NODE_EXTRA_CA_CERTS). */
   TLS_CA_FILE: z.string().optional().default(""),
@@ -59,6 +61,8 @@ export const config = {
   focusRotationMs: env.FOCUS_ROTATION_MS,
   binanceApiKey: env.BINANCE_API_KEY,
   binanceApiSecret: env.BINANCE_API_SECRET,
+  binanceTestnet:
+    env.BINANCE_TESTNET === "1" || env.BINANCE_TESTNET.toLowerCase() === "true",
   encryptionKey: env.ENCRYPTION_KEY,
   tlsCaFile: env.TLS_CA_FILE,
   tlsInsecure:

@@ -209,6 +209,33 @@ export default function App() {
     }
   };
 
+  const closePosition = async (p: Position) => {
+    if (
+      p.mode === "LIVE" &&
+      !window.confirm(`Close LIVE ${p.symbol} (${p.side} ${p.quantity}) at market?`)
+    ) {
+      return;
+    }
+    try {
+      const order = await placeOrder({
+        symbol: p.symbol,
+        side: p.side === "BUY" ? "SELL" : "BUY",
+        type: "MARKET",
+        quantity: p.quantity,
+        reduceOnly: true,
+        confirmLiveTrading: p.mode === "LIVE",
+      });
+      setStatusMsg(
+        order.status === "REJECTED"
+          ? `Close rejected: ${order.rejectReason}`
+          : `Close ${order.status} ${order.symbol} ${order.filledQuantity} @ ${order.avgFillPrice ?? "-"}`,
+      );
+      await refreshPortfolio();
+    } catch (e) {
+      setStatusMsg(String(e));
+    }
+  };
+
   return (
     <div className="app">
       <header className="topbar">
@@ -652,6 +679,7 @@ export default function App() {
                   <th>Qty</th>
                   <th>Entry</th>
                   <th>uPnL</th>
+                  <th />
                 </tr>
               </thead>
               <tbody>
@@ -664,6 +692,15 @@ export default function App() {
                     <td>{fmt(p.entryPrice)}</td>
                     <td className={p.unrealizedPnl >= 0 ? "buy" : "sell"}>
                       {fmt(p.unrealizedPnl)}
+                    </td>
+                    <td>
+                      <button
+                        disabled={p.mode !== mode}
+                        title={p.mode !== mode ? `Switch to ${p.mode} mode to close` : undefined}
+                        onClick={() => void closePosition(p)}
+                      >
+                        Close
+                      </button>
                     </td>
                   </tr>
                 ))}

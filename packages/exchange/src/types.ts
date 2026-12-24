@@ -25,27 +25,42 @@ export interface ExchangeMarketDataAdapter {
   fetchRecentTrades?(symbol: string, limit?: number): Promise<TradeTick[]>;
 }
 
+export interface ExchangeOrderResult {
+  orderId: string;
+  status: string;
+  executedQty: number;
+  /** 0 when the exchange did not report it yet. */
+  avgPrice: number;
+}
+
+export interface ExchangePosition {
+  symbol: string;
+  side: "BUY" | "SELL";
+  quantity: number;
+  entryPrice: number;
+  unrealizedPnl: number;
+}
+
 export interface ExchangeTradingAdapter {
   readonly id: string;
   placeMarketOrder(
     symbol: string,
     side: "BUY" | "SELL",
     quantity: number,
-    opts?: { reduceOnly?: boolean },
-  ): Promise<{ orderId: string }>;
-  placeLimitOrder(
+    opts: { clientOrderId: string; reduceOnly?: boolean },
+  ): Promise<ExchangeOrderResult>;
+  getOrder(symbol: string, clientOrderId: string): Promise<ExchangeOrderResult>;
+  /** Stop that closes the whole position; side is opposite to the position. */
+  placeProtectiveStop(
     symbol: string,
     side: "BUY" | "SELL",
-    quantity: number,
-    price: number,
-  ): Promise<{ orderId: string }>;
-  /** Protective stop — opposite side, reduce-only STOP_MARKET. */
-  placeStopMarketOrder(
-    symbol: string,
-    side: "BUY" | "SELL",
-    quantity: number,
-    stopPrice: number,
-  ): Promise<{ orderId: string }>;
+    triggerPrice: number,
+    clientAlgoId: string,
+  ): Promise<{ algoId: string }>;
+  cancelProtectiveStop(clientAlgoId: string): Promise<void>;
   cancelOrder(symbol: string, orderId: string): Promise<void>;
+  /** Non-zero positions only. */
+  getPositions(): Promise<ExchangePosition[]>;
+  isHedgeMode(): Promise<boolean>;
   getBalance(): Promise<{ asset: string; free: number; locked: number }[]>;
 }

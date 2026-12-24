@@ -137,6 +137,7 @@ app.get("/api/mode", async () => ({
   defaultMode: "PAPER",
   liveRequiresConfirmation: true,
   liveExchange: "binance",
+  liveTestnet: config.binanceTestnet,
   exchangeOkForLive: config.exchange === "binance",
 }));
 
@@ -164,7 +165,7 @@ app.post("/api/emergency-clear", async () => {
   return { ok: true, emergencyShutdown: false };
 });
 
-app.get("/api/positions", async () => executionService.listPositions());
+app.get("/api/positions", async () => executionService.getPositions());
 app.get("/api/orders", async () => executionService.listOrders());
 
 app.post("/api/orders", async (req, reply) => {
