@@ -529,7 +529,9 @@ export default function App() {
                         | "conservative"
                         | "standard"
                         | "aggressive",
-                    }).then(refreshPortfolio)
+                    })
+                      .then(refreshPortfolio)
+                      .catch((err) => setStatusMsg(String(err)))
                   }
                 >
                   <option value="conservative">Conservative (0.25% · A+)</option>
@@ -542,7 +544,9 @@ export default function App() {
                       riskPercentPerTrade: Number(
                         prompt("Risk % per trade", String(risk?.riskPercentPerTrade ?? 0.5)),
                       ),
-                    }).then(refreshPortfolio)
+                    })
+                      .then(refreshPortfolio)
+                      .catch((err) => setStatusMsg(String(err)))
                   }
                 >
                   Edit Risk %

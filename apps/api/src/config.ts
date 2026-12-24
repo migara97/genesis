@@ -4,7 +4,11 @@ import type { ExecutionMode } from "@of/shared";
 
 const schema = z.object({
   PORT: z.coerce.number().default(8080),
-  HOST: z.string().default("0.0.0.0"),
+  HOST: z.string().default("127.0.0.1"),
+  /** Required to listen beyond this machine; then every call needs it as a Bearer token. */
+  API_TOKEN: z.string().optional().default(""),
+  /** Browser origins allowed to call the API (comma-separated). */
+  WEB_ORIGINS: z.string().default("http://localhost:5173,http://127.0.0.1:5173"),
   EXCHANGE: z.enum(["okx", "binance", "bybit"]).default("okx"),
   DEFAULT_SYMBOLS: z.string().default("BTC-USDT-SWAP"),
   EXECUTION_MODE: z.enum(["ANALYSIS_ONLY", "PAPER", "LIVE"]).default("PAPER"),
@@ -41,6 +45,10 @@ const validationLockConfig =
 export const config = {
   port: env.PORT,
   host: env.HOST,
+  apiToken: env.API_TOKEN.trim(),
+  webOrigins: env.WEB_ORIGINS.split(",")
+    .map((s) => s.trim())
+    .filter(Boolean),
   exchange: env.EXCHANGE,
   symbols: env.DEFAULT_SYMBOLS.split(",")
     .map((s) => s.trim().toUpperCase())
