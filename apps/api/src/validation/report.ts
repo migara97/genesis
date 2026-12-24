@@ -8,6 +8,7 @@ import {
   groupByAxiaQuality,
   groupByKey,
   groupByRegime,
+  isStaleHold,
   type ClosedTradeSample,
   type PerformanceReport,
 } from "@of/orderflow";
@@ -65,14 +66,14 @@ export function buildValidationReport(
   symbol?: string,
   opts?: { setupClass?: PaperSetupClass; allConfigs?: boolean },
 ) {
-  const trades = listPaperTrades({
-    symbol,
-    limit: 10_000,
-    setupClass: opts?.setupClass,
-  });
-  const allTrades = opts?.setupClass
-    ? listPaperTrades({ symbol, limit: 10_000 })
-    : trades;
+  // Stale rows stay in the DB but never reach a metric.
+  const listFresh = (setupClass?: PaperSetupClass) => {
+    const rows = listPaperTrades({ symbol, limit: 10_000, setupClass });
+    const fresh = rows.filter((t) => t.outcome === "OPEN" || !isStaleHold(t.holdMs));
+    return { fresh, stale: rows.length - fresh.length };
+  };
+  const { fresh: trades, stale: staleTradesExcluded } = listFresh(opts?.setupClass);
+  const allTrades = opts?.setupClass ? listFresh().fresh : trades;
 
   const activeConfig = DEFAULT_CONFIG_VERSION;
   const locked = config.validationLockConfig;
@@ -195,6 +196,8 @@ export function buildValidationReport(
     axiaVetoReadiness,
     performanceByConfigVersion,
     calibration,
+    /** Across all configs: closes recorded long after max age (app was offline). */
+    staleTradesExcluded,
     openTrades: opts?.setupClass ? open.length : allOpen.length,
     paperTrades: scopedFiltered.slice(0, 50),
     sampleScope: locked && !opts?.allConfigs ? "active_config_only" : "all_configs",

@@ -197,6 +197,7 @@ export function replayTapeOrderFlow(
     return { structure, mtf, zones, primary };
   };
 
+  let lastCandidate: TradingSignal | undefined;
   for (const trade of limited) {
     tradeIndex += 1;
     cvd = applyTradeToCvd(cvd, trade);
@@ -242,12 +243,13 @@ export function replayTapeOrderFlow(
         },
         signalConfig,
       );
+      lastCandidate = candidate;
       signalsEvaluated += 1;
       if (candidate.direction === "WAIT") waitSignals += 1;
       else directionalSignals += 1;
-    } else if (previous) {
+    } else if (lastCandidate) {
       // Hold prior score; lifecycle still sees fresh tick price for TP/SL.
-      candidate = { ...previous, timestamp: now };
+      candidate = { ...lastCandidate, timestamp: now };
     } else {
       candidate = generateSignal(
         {

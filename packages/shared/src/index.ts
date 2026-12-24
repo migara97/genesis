@@ -779,6 +779,8 @@ export interface TradingSignal {
   /** When this setupId first entered a non-watching state. */
   setupOpenedAt: number;
   lifecycleNote?: string;
+  /** Open trades only: when the current unbroken run of opposing evidence began. */
+  opposingSince?: number;
   /**
    * Phase 14 calibration bucket hint from model confidence (not P(win)).
    * Real calibration waits for Phase 8 sample gates.

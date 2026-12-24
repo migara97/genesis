@@ -22,11 +22,16 @@ export interface LifecycleConfig {
    * 0 = legacy immediate confirm.
    */
   confirmDwellMs: number;
+  /**
+   * An open trade exits on opposing evidence only after it persists this long
+   * without a break. Entry gates lapsing to WAIT is not an exit.
+   */
+  opposingExitDwellMs: number;
   /** Phase 12 partial scale-out. */
   scaleOut?: ScaleOutConfig;
   /**
-   * Phase 14: invalidate ACTIVE/CONFIRMED when opposing CVD-4 / absorption
-   * factors appear on the fresh candidate (default OFF).
+   * Phase 14: count opposing CVD-4 / absorption factors as opposing evidence
+   * for ACTIVE/CONFIRMED trades (subject to opposingExitDwellMs).
    */
   ofInvalidationExitEnabled?: boolean;
 }
@@ -37,6 +42,7 @@ export const DEFAULT_LIFECYCLE_CONFIG: LifecycleConfig = {
   terminalHoldMs: 60_000,
   /** 15s dwell — long enough to filter tick flicker, short enough for OF entries. */
   confirmDwellMs: 15_000,
+  opposingExitDwellMs: 30_000,
   scaleOut: {
     enabled: true,
     fractions: [0.5, 0.3, 0.2],
@@ -55,8 +61,8 @@ const TERMINAL: ReadonlySet<SignalLifecycle> = new Set([
 
 /**
  * Merge a fresh generateSignal() candidate with the previous published signal.
- * Preserves setup continuity, applies TP/SL/CHoCH invalidation, and suppresses
- * duplicate CONFIRMED alerts for the same setupId.
+ * Entry rules only decide whether a trade opens. Once open (CONFIRMED/ACTIVE) its
+ * plan is frozen and it ends only on stop, target, sustained opposing evidence, or max age.
  */
 export function applySignalLifecycle(
   previous: TradingSignal | null | undefined,
@@ -65,319 +71,194 @@ export function applySignalLifecycle(
   now: number = Date.now(),
   config: LifecycleConfig = DEFAULT_LIFECYCLE_CONFIG,
 ): TradingSignal {
-  if (!previous) {
-    // Directional first print: hold in PENDING_CONFIRM until confirmDwellMs elapses.
-    if (candidate.direction !== "WAIT" && config.confirmDwellMs > 0) {
-      return withLifecycle(
-        candidate,
-        "PENDING_CONFIRM",
-        now,
-        now,
-        `Awaiting ${Math.round(config.confirmDwellMs / 1000)}s confirmation dwell.`,
-      );
-    }
-    return withLifecycle(candidate, candidate.lifecycle, now, candidate.setupOpenedAt);
-  }
-
-  // Hold terminal outcomes briefly so the same setup does not immediately re-fire.
-  if (TERMINAL.has(previous.lifecycle)) {
-    const age = now - previous.lifecycleUpdatedAt;
-    if (age < config.terminalHoldMs && previous.setupId === candidate.setupId) {
-      return {
-        ...previous,
-        timestamp: now,
-      };
-    }
-    if (age < config.terminalHoldMs && candidate.direction === previous.direction) {
-      // Same side new score during hold — keep terminal until hold ends.
-      return {
-        ...previous,
-        timestamp: now,
-      };
+  if (previous && TERMINAL.has(previous.lifecycle)) {
+    const holding = now - previous.lifecycleUpdatedAt < config.terminalHoldMs;
+    if (
+      holding &&
+      (previous.setupId === candidate.setupId || previous.direction === candidate.direction)
+    ) {
+      return { ...previous, timestamp: now };
     }
   }
 
-  // Same setup continuing: promote CONFIRMED → ACTIVE, check exits / invalidation.
-  if (previous.setupId === candidate.setupId) {
-    return continueSetup(previous, candidate, price, now, config);
+  if (previous && isOpenTrade(previous)) {
+    return manageOpenTrade(previous, candidate, price, now, config);
   }
-
-  // New setup id while an old non-terminal directional setup was live.
-  if (!TERMINAL.has(previous.lifecycle) && previous.direction !== "WAIT" && candidate.direction !== "WAIT") {
-    return withLifecycle(
-      candidate,
-      "CONFIRMED",
-      now,
-      now,
-      `Replaced prior setup ${previous.setupId} (${previous.lifecycle}).`,
-    );
+  if (candidate.direction !== "WAIT") {
+    return advanceEntry(previous, candidate, now, config);
   }
+  return advanceWait(previous, candidate, now, config);
+}
 
-  if (!TERMINAL.has(previous.lifecycle) && previous.direction !== "WAIT" && candidate.direction === "WAIT") {
-    // Lost the prior directional setup.
-    return withLifecycle(
-      {
-        ...previous,
-        ...pickLiveFields(candidate),
-        direction: previous.direction,
-        entry: previous.entry,
-        stopLoss: previous.stopLoss,
-        takeProfit: previous.takeProfit,
-        riskReward: previous.riskReward,
-        structureTargets: previous.structureTargets,
-        setupId: previous.setupId,
-        id: previous.setupId,
-      },
-      "INVALIDATED",
-      now,
-      previous.setupOpenedAt,
-      invalidateReason(previous, candidate),
-    );
-  }
-
-  return withLifecycle(
-    candidate,
-    candidate.lifecycle,
-    now,
-    candidate.direction === "WAIT" ? candidate.setupOpenedAt : now,
+function isOpenTrade(signal: TradingSignal): boolean {
+  return (
+    signal.direction !== "WAIT" &&
+    (signal.lifecycle === "CONFIRMED" || signal.lifecycle === "ACTIVE")
   );
 }
 
-function continueSetup(
+/** Directional candidate, no open trade: dwell, then confirm on the current plan. */
+function advanceEntry(
+  previous: TradingSignal | null | undefined,
+  candidate: TradingSignal,
+  now: number,
+  config: LifecycleConfig,
+): TradingSignal {
+  const pending =
+    previous?.lifecycle === "PENDING_CONFIRM" && previous.direction === candidate.direction
+      ? previous
+      : null;
+  const since = pending ? pending.setupOpenedAt : now;
+  const left = config.confirmDwellMs - (now - since);
+  // Supporting factors flicker during the dwell; keep one id per pending setup.
+  const setup = pending
+    ? { ...candidate, id: pending.setupId, setupId: pending.setupId }
+    : candidate;
+  if (left > 0) {
+    return withLifecycle(
+      setup,
+      "PENDING_CONFIRM",
+      pending?.lifecycleUpdatedAt ?? now,
+      since,
+      `Awaiting confirmation dwell (${Math.ceil(left / 1000)}s left).`,
+    );
+  }
+  return withLifecycle(
+    setup,
+    "CONFIRMED",
+    now,
+    now,
+    pending ? "Confirmation dwell passed." : undefined,
+  );
+}
+
+/** WAIT candidate, no open trade. A setup lost during its dwell was never a trade. */
+function advanceWait(
+  previous: TradingSignal | null | undefined,
+  candidate: TradingSignal,
+  now: number,
+  config: LifecycleConfig,
+): TradingSignal {
+  if (!previous || previous.setupId !== candidate.setupId || previous.direction !== "WAIT") {
+    return withLifecycle(candidate, candidate.lifecycle, now, candidate.setupOpenedAt);
+  }
+  const openedAt = previous.setupOpenedAt || previous.lifecycleUpdatedAt || now;
+  if (candidate.lifecycle === "PENDING_CONFIRM" && now - openedAt > config.pendingMaxAgeMs) {
+    return withLifecycle(candidate, "TIMEOUT", now, openedAt, "Pending confirmation timed out.");
+  }
+  return withLifecycle(
+    candidate,
+    candidate.lifecycle,
+    previous.lifecycle === candidate.lifecycle ? previous.lifecycleUpdatedAt : now,
+    openedAt,
+  );
+}
+
+function manageOpenTrade(
   previous: TradingSignal,
   candidate: TradingSignal,
   price: number,
   now: number,
   config: LifecycleConfig,
 ): TradingSignal {
+  const side = previous.direction as "LONG" | "SHORT";
   const openedAt = previous.setupOpenedAt || previous.lifecycleUpdatedAt || now;
-  const age = now - openedAt;
-
-  // Directional setup (incl. dwell PENDING_CONFIRM) lost confirmations → invalidate.
-  if (
-    (previous.lifecycle === "CONFIRMED" ||
-      previous.lifecycle === "ACTIVE" ||
-      (previous.lifecycle === "PENDING_CONFIRM" && previous.direction !== "WAIT")) &&
-    candidate.direction === "WAIT"
-  ) {
-    return withLifecycle(
-      {
-        ...previous,
-        ...pickLiveFields(candidate),
-        direction: previous.direction,
-        entry: previous.entry,
-        stopLoss: previous.stopLoss,
-        takeProfit: previous.takeProfit,
-        riskReward: previous.riskReward,
-        structureTargets: previous.structureTargets,
-        setupId: previous.setupId,
-        id: previous.setupId,
-      },
-      "INVALIDATED",
-      now,
-      openedAt,
-      invalidateReason(previous, candidate),
-    );
-  }
-
-  if (candidate.direction === "WAIT") {
-    if (candidate.lifecycle === "PENDING_CONFIRM" && age > config.pendingMaxAgeMs) {
-      return withLifecycle(candidate, "TIMEOUT", now, openedAt, "Pending confirmation timed out.");
-    }
-    return withLifecycle(
-      candidate,
-      candidate.lifecycle,
-      previous.lifecycle === candidate.lifecycle ? previous.lifecycleUpdatedAt : now,
-      openedAt,
-    );
-  }
-
-  // Directional dwell: stay PENDING_CONFIRM until confirmDwellMs, then CONFIRMED.
-  // (candidate.direction is already narrowed to LONG|SHORT after WAIT early-returns above.)
-  if (previous.lifecycle === "PENDING_CONFIRM" && config.confirmDwellMs > 0) {
-    if (age < config.confirmDwellMs) {
-      return withLifecycle(
-        mergeDirectional(previous, candidate, openedAt),
-        "PENDING_CONFIRM",
-        previous.lifecycleUpdatedAt,
-        openedAt,
-        `Awaiting confirmation dwell (${Math.round((config.confirmDwellMs - age) / 1000)}s left).`,
-      );
-    }
-    return withLifecycle(
-      mergeDirectional(previous, candidate, openedAt),
-      "CONFIRMED",
-      now,
-      openedAt,
-      "Confirmation dwell passed.",
-    );
-  }
-
-  // Still LONG/SHORT for same setup.
-  const stop = candidate.stopLoss ?? previous.stopLoss;
-  const tps = candidate.takeProfit ?? previous.takeProfit ?? [];
-  const side = candidate.direction;
-  const preservedTargets = previous.structureTargets ?? candidate.structureTargets;
-  const { targets: taggedTargets, newlyHit } = tagStructureTargetHits(
-    preservedTargets,
+  const { targets, newlyHit } = tagStructureTargetHits(
+    previous.structureTargets,
     side,
     price,
     now,
   );
-  const structureHitNote =
-    newlyHit.length > 0
-      ? newlyHit.map((t) => `Structure ${shortKind(t.kind)} touched @ ${t.price}`).join("; ")
-      : undefined;
-
-  if (
-    config.ofInvalidationExitEnabled &&
-    (previous.lifecycle === "ACTIVE" || previous.lifecycle === "CONFIRMED")
-  ) {
-    const ofExit = opposingOrderFlowInvalidation(side, candidate);
-    if (ofExit) {
-      return withLifecycle(
-        mergeDirectional(previous, candidate, openedAt, taggedTargets),
-        "INVALIDATED",
-        now,
-        openedAt,
-        ofExit,
-      );
-    }
-  }
-
-  if (stop != null) {
-    if (side === "LONG" && price <= stop) {
-      return withLifecycle(
-        mergeDirectional(previous, candidate, openedAt, taggedTargets),
-        "HIT_SL",
-        now,
-        openedAt,
-        `Price ${price} hit stop ${stop}.`,
-      );
-    }
-    if (side === "SHORT" && price >= stop) {
-      return withLifecycle(
-        mergeDirectional(previous, candidate, openedAt, taggedTargets),
-        "HIT_SL",
-        now,
-        openedAt,
-        `Price ${price} hit stop ${stop}.`,
-      );
-    }
-  }
-  const scale = config.scaleOut;
-  const scaleEnabled = Boolean(scale?.enabled) && !scale?.fullCloseAtTp1;
-  const fractions = scale?.fractions?.length ? scale.fractions : [0.5, 0.3, 0.2];
-  const tpHits = previous.tpHits ?? 0;
-  const remaining =
-    previous.scaleRemainingFrac ??
-    (fractions.slice(tpHits).reduce((a, b) => a + b, 0) || 1);
-
-  if (tps.length > 0 && tpHits < tps.length) {
-    const nextTp = tps[tpHits];
-    if (nextTp != null) {
-      const hit =
-        (side === "LONG" && price >= nextTp) || (side === "SHORT" && price <= nextTp);
-      if (hit) {
-        const frac = fractions[tpHits] ?? remaining;
-        const nextHits = tpHits + 1;
-        const nextRemaining = Math.max(0, remaining - frac);
-        const lastTp = nextHits >= tps.length || nextHits >= fractions.length || nextRemaining <= 1e-9;
-        if (!scaleEnabled || lastTp) {
-          return withLifecycle(
-            {
-              ...mergeDirectional(previous, candidate, openedAt, taggedTargets),
-              tpHits: nextHits,
-              scaleRemainingFrac: 0,
-            },
-            "HIT_TP",
-            now,
-            openedAt,
-            scaleEnabled
-              ? `Price ${price} reached TP${nextHits} ${nextTp}; scale-out complete.`
-              : `Price ${price} reached TP1 ${nextTp}.`,
-          );
-        }
-        // Partial: stay ACTIVE with updated scale state.
-        return {
-          ...mergeDirectional(previous, candidate, openedAt, taggedTargets),
-          lifecycle: previous.lifecycle === "CONFIRMED" ? "ACTIVE" : previous.lifecycle,
-          lifecycleUpdatedAt: now,
-          setupOpenedAt: openedAt,
-          tpHits: nextHits,
-          scaleRemainingFrac: nextRemaining,
-          lifecycleNote: `SCALE_TP${nextHits}:${frac}|Price ${price} filled TP${nextHits} ${nextTp}; remaining ${(nextRemaining * 100).toFixed(0)}%.`,
-        };
-      }
-    }
-  }
-
-  // Opposing CHoCH while active/confirmed.
-  if (
-    (previous.lifecycle === "CONFIRMED" || previous.lifecycle === "ACTIVE") &&
-    hasOpposingChoch(candidate, side)
-  ) {
-    return withLifecycle(
-      mergeDirectional(previous, candidate, openedAt, taggedTargets),
-      "INVALIDATED",
-      now,
-      openedAt,
-      "Opposing CHoCH invalidated the setup.",
-    );
-  }
-
-  if (age > config.activeMaxAgeMs) {
-    return withLifecycle(
-      mergeDirectional(previous, candidate, openedAt, taggedTargets),
-      "TIMEOUT",
-      now,
-      openedAt,
-      "Active setup exceeded max age without TP/SL.",
-    );
-  }
-
-  // Duplicate suppression: first tick CONFIRMED, later ticks ACTIVE (same setupId).
-  if (previous.lifecycle === "CONFIRMED" || previous.lifecycle === "ACTIVE") {
-    const note =
-      structureHitNote ??
-      (previous.lifecycle === "CONFIRMED"
-        ? "Setup remains valid; monitoring TP/SL."
-        : previous.lifecycleNote);
-    return withLifecycle(
-      mergeDirectional(previous, candidate, openedAt, taggedTargets),
-      "ACTIVE",
-      previous.lifecycle === "ACTIVE" ? previous.lifecycleUpdatedAt : now,
-      openedAt,
-      note,
-    );
-  }
-
-  // PENDING/WATCHING → first directional print
-  return withLifecycle(mergeDirectional(previous, candidate, now), "CONFIRMED", now, now);
-}
-
-function mergeDirectional(
-  previous: TradingSignal,
-  candidate: TradingSignal,
-  openedAt: number,
-  structureTargets?: TradingSignal["structureTargets"],
-): TradingSignal {
-  return {
+  const opposing = opposingEvidence(side, candidate, config);
+  const opposingSince = opposing ? previous.opposingSince ?? now : undefined;
+  const trade: TradingSignal = {
+    // Live read of the market…
     ...candidate,
+    // …which must not advertise an entry the current candidate no longer supports…
+    entryGrade: candidate.direction === side ? candidate.entryGrade : "WAIT",
+    // …on top of the frozen trade plan.
     id: previous.setupId,
     setupId: previous.setupId,
-    setupOpenedAt: openedAt,
-    // Keep original entry/stop from first confirmation unless candidate improves them.
-    entry: previous.entry ?? candidate.entry,
-    stopLoss: previous.stopLoss ?? candidate.stopLoss,
-    takeProfit: previous.takeProfit ?? candidate.takeProfit,
-    riskReward: previous.riskReward ?? candidate.riskReward,
-    structureTargets:
-      structureTargets ?? previous.structureTargets ?? candidate.structureTargets,
-    // Phase 12 scale-out state must survive ACTIVE ticks that rebuild from candidate.
+    direction: side,
+    entry: previous.entry,
+    stopLoss: previous.stopLoss,
+    takeProfit: previous.takeProfit,
+    riskReward: previous.riskReward,
+    invalidation: previous.invalidation,
+    structureTargets: targets ?? previous.structureTargets,
     tpHits: previous.tpHits,
     scaleRemainingFrac: previous.scaleRemainingFrac,
+    opposingSince,
   };
+  const exit = (lifecycle: SignalLifecycle, note: string) =>
+    withLifecycle(trade, lifecycle, now, openedAt, note);
+
+  const stop = previous.stopLoss;
+  if (stop != null && (side === "LONG" ? price <= stop : price >= stop)) {
+    return exit("HIT_SL", `Price ${price} hit stop ${stop}.`);
+  }
+
+  const tps = previous.takeProfit ?? [];
+  const tpHits = previous.tpHits ?? 0;
+  const nextTp = tps[tpHits];
+  if (nextTp != null && (side === "LONG" ? price >= nextTp : price <= nextTp)) {
+    const scale = config.scaleOut;
+    const scaleEnabled = Boolean(scale?.enabled) && !scale?.fullCloseAtTp1;
+    const fractions = scale?.fractions?.length ? scale.fractions : [0.5, 0.3, 0.2];
+    const remaining =
+      previous.scaleRemainingFrac ??
+      (fractions.slice(tpHits).reduce((a, b) => a + b, 0) || 1);
+    const frac = fractions[tpHits] ?? remaining;
+    const nextHits = tpHits + 1;
+    const nextRemaining = Math.max(0, remaining - frac);
+    const lastTp =
+      nextHits >= tps.length || nextHits >= fractions.length || nextRemaining <= 1e-9;
+    if (!scaleEnabled || lastTp) {
+      return {
+        ...exit(
+          "HIT_TP",
+          scaleEnabled
+            ? `Price ${price} reached TP${nextHits} ${nextTp}; scale-out complete.`
+            : `Price ${price} reached TP1 ${nextTp}.`,
+        ),
+        tpHits: nextHits,
+        scaleRemainingFrac: 0,
+      };
+    }
+    return {
+      ...withLifecycle(
+        trade,
+        "ACTIVE",
+        now,
+        openedAt,
+        `SCALE_TP${nextHits}:${frac}|Price ${price} filled TP${nextHits} ${nextTp}; remaining ${(nextRemaining * 100).toFixed(0)}%.`,
+      ),
+      tpHits: nextHits,
+      scaleRemainingFrac: nextRemaining,
+    };
+  }
+
+  if (opposing && opposingSince != null && now - opposingSince >= config.opposingExitDwellMs) {
+    return exit("INVALIDATED", `${opposing} for ${Math.round((now - opposingSince) / 1000)}s.`);
+  }
+
+  if (now - openedAt > config.activeMaxAgeMs) {
+    return exit("TIMEOUT", "Active setup exceeded max age without TP/SL.");
+  }
+
+  const note =
+    newlyHit.length > 0
+      ? newlyHit.map((t) => `Structure ${shortKind(t.kind)} touched @ ${t.price}`).join("; ")
+      : opposing
+        ? `${opposing} — exits if it persists.`
+        : "Trade open; monitoring TP/SL.";
+  return withLifecycle(
+    trade,
+    "ACTIVE",
+    previous.lifecycle === "ACTIVE" ? previous.lifecycleUpdatedAt : now,
+    openedAt,
+    note,
+  );
 }
 
 function shortKind(kind: string): string {
@@ -395,67 +276,37 @@ function shortKind(kind: string): string {
   }
 }
 
-function pickLiveFields(candidate: TradingSignal): Partial<TradingSignal> {
-  return {
-    confidence: candidate.confidence,
-    confirmations: candidate.confirmations,
-    reasonsFor: candidate.reasonsFor,
-    reasonsAgainst: candidate.reasonsAgainst,
-    invalidation: candidate.invalidation,
-    orderFlowOk: candidate.orderFlowOk,
-    structureOk: candidate.structureOk,
-    volumeOk: candidate.volumeOk,
-    deltaOk: candidate.deltaOk,
-    score: candidate.score,
-    evidence: candidate.evidence,
-    entryGrade: candidate.entryGrade,
-    entryQualityNotes: candidate.entryQualityNotes,
-  };
-}
-
-function hasOpposingChoch(signal: TradingSignal, side: "LONG" | "SHORT"): boolean {
-  // Only live reasonsAgainst — not the static invalidation template that mentions CHoCH.
-  const hits = signal.reasonsAgainst
-    .map((line) => line.toLowerCase())
-    .filter((line) => line.includes("choch"));
-  if (hits.length === 0) return false;
-  const text = hits.join(" ");
-  if (side === "LONG" && (text.includes("bearish") || text.includes("(bear"))) return true;
-  if (side === "SHORT" && (text.includes("bullish") || text.includes("(bull"))) return true;
-  return false;
-}
-
-function opposingOrderFlowInvalidation(
+/** Evidence against an open trade. WAIT alone is absence of support, not opposition. */
+function opposingEvidence(
   side: "LONG" | "SHORT",
   candidate: TradingSignal,
+  config: LifecycleConfig,
 ): string | null {
-  const ids = new Set([
-    ...candidate.confirmations,
-    ...(candidate.score?.factors ?? []).map((f) => f.id),
-  ]);
-  if (side === "LONG") {
-    if (
-      ids.has("cvd4_absorption_bearish") ||
-      ids.has("cvd4_exhaustion_bearish") ||
-      ids.has("absorption_confirm_short")
-    ) {
-      return "Opposing order-flow (bearish CVD-4/absorption) invalidated LONG.";
-    }
-  } else if (
-    ids.has("cvd4_absorption_bullish") ||
-    ids.has("cvd4_exhaustion_bullish") ||
-    ids.has("absorption_confirm_long")
+  const against = side === "LONG" ? "bearish" : "bullish";
+  if (candidate.direction !== "WAIT" && candidate.direction !== side) {
+    return `Opposite ${candidate.direction} setup`;
+  }
+  const factors = candidate.score?.factors ?? [];
+  if (
+    factors.some(
+      (f) =>
+        f.id === `structure_choch_${against}` ||
+        (f.id === "structure_choch_warning" && f.reason.includes(`(${against})`)),
+    )
   ) {
-    return "Opposing order-flow (bullish CVD-4/absorption) invalidated SHORT.";
+    return `Opposing ${against} CHoCH`;
+  }
+  if (config.ofInvalidationExitEnabled) {
+    const ids = new Set([...candidate.confirmations, ...factors.map((f) => f.id)]);
+    if (
+      ids.has(`cvd4_absorption_${against}`) ||
+      ids.has(`cvd4_exhaustion_${against}`) ||
+      ids.has(side === "LONG" ? "absorption_confirm_short" : "absorption_confirm_long")
+    ) {
+      return `Opposing order flow (${against} CVD-4/absorption)`;
+    }
   }
   return null;
-}
-
-function invalidateReason(previous: TradingSignal, candidate: TradingSignal): string {
-  if (hasOpposingChoch(candidate, previous.direction === "SHORT" ? "SHORT" : "LONG")) {
-    return "Opposing CHoCH invalidated the setup.";
-  }
-  return "Confirmations dropped below gate; setup invalidated.";
 }
 
 function withLifecycle(

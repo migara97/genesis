@@ -96,6 +96,7 @@ describe("generateSignal", () => {
     input.structure = {
       ...input.structure!,
       trend: "bearish",
+      resistance: [112], // real stop level; the 0.2% fallback stop is too tight for fees
     };
     input.cvd = {
       ...input.cvd!,

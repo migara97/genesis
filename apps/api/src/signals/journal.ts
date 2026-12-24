@@ -44,7 +44,7 @@ export interface SignalJournalMetrics {
 
 /**
  * Upsert a setup row and append an event when lifecycle changes.
- * WAIT/WATCHING noise is skipped unless transitioning into/out of a named setup.
+ * WATCHING/PENDING_CONFIRM noise is skipped.
  */
 export function recordSignalLifecycle(
   previous: TradingSignal | null | undefined,
@@ -57,15 +57,8 @@ export function recordSignalLifecycle(
   const setupChanged = !previous || previous.setupId !== next.setupId;
   if (!lifecycleChanged && !setupChanged) return;
 
-  // Skip pure WAIT watching spam with no directional history.
-  if (
-    next.direction === "WAIT" &&
-    (next.lifecycle === "WATCHING" || next.lifecycle === "PENDING_CONFIRM") &&
-    !TERMINAL.has(next.lifecycle) &&
-    (!previous || previous.direction === "WAIT")
-  ) {
-    return;
-  }
+  // Nothing is a setup until it confirms; unconfirmed rows would stay "open" forever.
+  if (next.lifecycle === "WATCHING" || next.lifecycle === "PENDING_CONFIRM") return;
 
   const openedAt = next.setupOpenedAt ?? next.lifecycleUpdatedAt ?? next.timestamp;
   const updatedAt = next.lifecycleUpdatedAt ?? next.timestamp;

@@ -217,7 +217,104 @@ describe("Phase 14 Profitix gates", () => {
       ...DEFAULT_LIFECYCLE_CONFIG,
       ofInvalidationExitEnabled: true,
       confirmDwellMs: 0,
+      opposingExitDwellMs: 0,
     });
     assert.equal(next.lifecycle, "INVALIDATED");
+  });
+});
+
+describe("final reward target", () => {
+  const meanReversion = (poc: number) =>
+    generateSignal(
+      {
+        symbol: "BTC",
+        lastPrice: 100,
+        timestamp: 1,
+        footprint: baseFp(),
+        structure: {
+          symbol: "BTC",
+          trend: "bullish",
+          swings: [],
+          support: [99],
+          resistance: [105],
+        } as never,
+        auctionShadow: { ...auctionBalance, modelMode: "MEAN_REVERSION", poc },
+        volumeProfile: {
+          symbol: "BTC",
+          from: 0,
+          to: 1,
+          tickSize: 0.1,
+          levels: [{ price: poc, volume: 10, buyVolume: 5, sellVolume: 5 }],
+          poc,
+          vah: 106,
+          val: 98,
+          hvn: [],
+          lvn: [],
+          totalVolume: 10,
+        },
+      },
+      { ...DEFAULT_SIGNAL_CONFIG, entryQuality: "standard" },
+    );
+
+  it("waits instead of throwing when the POC target is below the minimum R:R", () => {
+    const signal = meanReversion(100.5);
+    assert.equal(signal.direction, "WAIT");
+    assert.equal(signal.entryGrade, "WAIT");
+    assert.equal(signal.takeProfit, undefined);
+    assert.ok(signal.score.factors.some((f) => f.id === "insufficient_room_to_run"));
+  });
+
+  it("still targets the POC when it clears the minimum R:R", () => {
+    const signal = meanReversion(103);
+    assert.equal(signal.direction, "LONG");
+    assert.equal(signal.takeProfit?.[0], 103);
+  });
+});
+
+describe("fee-aware minimum stop", () => {
+  // Stop = support * (1 - 0.1% buffer); fees are 0.08% round trip.
+  const withSupport = (support: number, maxFeeR = DEFAULT_SIGNAL_CONFIG.maxFeeR) =>
+    generateSignal(
+      {
+        symbol: "BTC",
+        lastPrice: 100,
+        timestamp: 1,
+        footprint: baseFp(),
+        structure: {
+          symbol: "BTC",
+          trend: "bullish",
+          swings: [],
+          support: [support],
+          resistance: [105],
+        } as never,
+        volumeProfile: {
+          symbol: "BTC",
+          from: 0,
+          to: 1,
+          tickSize: 0.1,
+          levels: [{ price: 100, volume: 10, buyVolume: 5, sellVolume: 5 }],
+          poc: 100,
+          vah: 106,
+          val: 98,
+          hvn: [],
+          lvn: [],
+          totalVolume: 10,
+        },
+      },
+      { ...DEFAULT_SIGNAL_CONFIG, entryQuality: "standard", maxFeeR },
+    );
+
+  it("waits when fees exceed 0.2R (stop ~0.3% away)", () => {
+    const signal = withSupport(99.8);
+    assert.equal(signal.direction, "WAIT");
+    assert.ok(signal.score.factors.some((f) => f.id === "stop_too_tight_for_fees"));
+  });
+
+  it("allows a stop wide enough for fees (~0.5% away)", () => {
+    assert.equal(withSupport(99.6).direction, "LONG");
+  });
+
+  it("is what blocks the tight stop, and 0 disables it", () => {
+    assert.equal(withSupport(99.8, 0).direction, "LONG");
   });
 });

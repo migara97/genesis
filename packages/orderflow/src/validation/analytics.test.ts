@@ -7,6 +7,7 @@ import {
   evaluateAxiaVetoReadiness,
   groupByAxiaQuality,
   groupByKey,
+  isStaleHold,
   wilsonInterval,
 } from "./analytics.js";
 import { computeCostedPnl } from "./costModel.js";
@@ -90,6 +91,25 @@ describe("validation analytics", () => {
     assert.equal(report.winRate, 1);
     assert.equal(report.openOrUnresolved, 3);
     assert.ok(report.sampleNote.includes("resolved TP/SL"));
+  });
+
+  it("allOutcomes includes invalidated and timed-out trades without changing win rate", () => {
+    const report = computePerformance([
+      sample({ setupId: "tp", rMultiple: 2, netPnl: 2 }),
+      sample({ setupId: "inv", outcome: "INVALIDATED", isResolvedWinLoss: false, won: null, rMultiple: -1, netPnl: -1 }),
+      sample({ setupId: "to", outcome: "TIMEOUT", isResolvedWinLoss: false, won: null, rMultiple: -4, netPnl: -4 }),
+    ]);
+    assert.equal(report.closedTrades, 1);
+    assert.equal(report.winRate, 1);
+    assert.deepEqual(report.allOutcomes, { count: 3, netWinners: 1, averageR: -1 });
+    assert.equal(computePerformance([]).allOutcomes.averageR, null);
+  });
+
+  it("isStaleHold flags only holds past twice the max age", () => {
+    const max = 30 * 60_000;
+    assert.equal(isStaleHold(null), false);
+    assert.equal(isStaleHold(max * 2), false);
+    assert.equal(isStaleHold(max * 2 + 1), true);
   });
 
   it("calibration refuses sufficiency on tiny samples", () => {

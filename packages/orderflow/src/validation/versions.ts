@@ -4,8 +4,8 @@ import { DEFAULT_SIGNAL_CONFIG, type SignalEngineConfig } from "../signals.js";
 import { DEFAULT_COST_MODEL, type CostModelConfig } from "./costModel.js";
 
 /** Semver-ish engine label for journal rows. Bump when measurement contract changes. */
-/** Phase 14 Profitix P1–P3 shadows/flags (+ OF side hardening). */
-export const SIGNAL_ENGINE_VERSION = "0.17.2-profitix-p123";
+/** 0.18: entry dwell always applies; open trades no longer exit on entry gates lapsing. */
+export const SIGNAL_ENGINE_VERSION = "0.18.0-exit-rules";
 
 /** Phase 8 claim floors — below these, accuracy stays undefined. */
 export const PHASE8_GATES = {

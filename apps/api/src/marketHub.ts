@@ -290,14 +290,19 @@ export class MarketHub extends EventEmitter {
   }
 
   private async pollOrphanPaperTrades(): Promise<void> {
-    const focused = [...this.states.keys()];
-    const openSymbols = listOpenPaperTradeSymbols().filter((s) => !focused.includes(s));
-    for (const symbol of openSymbols) {
+    for (const symbol of listOpenPaperTradeSymbols()) {
       try {
-        const candles = await this.adapter.fetchKlines(symbol, "1m", 1);
-        const price = candles[candles.length - 1]?.close;
+        let price = this.states.get(symbol)?.lastPrice;
+        if (!price) {
+          const candles = await this.adapter.fetchKlines(symbol, "1m", 1);
+          price = candles[candles.length - 1]?.close;
+        }
         if (price != null && price > 0) {
-          updateOpenPaperTradesByPrice({ symbol, price });
+          updateOpenPaperTradesByPrice({
+            symbol,
+            price,
+            excludeSetupId: this.states.get(symbol)?.signal?.setupId,
+          });
         }
       } catch (err) {
         this.emit("error", err);

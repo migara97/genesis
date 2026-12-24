@@ -31,6 +31,7 @@ import {
   softIntervalForPrimary,
 } from "./structure.js";
 import { buildStructureTargets } from "./structureTargets.js";
+import { DEFAULT_COST_MODEL } from "./validation/costModel.js";
 
 export interface SignalInput {
   symbol: string;
@@ -129,6 +130,11 @@ export interface SignalEngineConfig {
   /** Minimum reward/risk using TP1 at first opposing structure level. */
   minStructuralRR: number;
   /**
+   * Max round-trip fees as a fraction of the stop distance (R). At 4 bps per side,
+   * 0.2 means the stop must be ≥0.4% away. 0 disables.
+   */
+  maxFeeR: number;
+  /**
    * Phase 14 Profitix flags — all score/WAIT mutations default OFF.
    * Detection/tags still compute when inputs are present.
    */
@@ -198,6 +204,7 @@ export const DEFAULT_SIGNAL_CONFIG: SignalEngineConfig = {
   minRoomToRunR: 1.5,
   stopBufferPct: 0.001,
   minStructuralRR: 1.5,
+  maxFeeR: 0.2,
   auctionBalanceVetoEnabled: true,
   axiaHangVetoEnabled: true,
   axiaHangBreakQualityMax: 0.35,
@@ -1396,6 +1403,54 @@ export function generateSignal(
     }
   }
 
+  // The room gate above checks structure only; the published stop/target can differ
+  // (impulse stop, POC TP1), so the final plan must clear the same minimum R:R.
+  let tradePlan: { stopLoss: number; takeProfit: number[]; riskReward: number } | null = null;
+  if (direction !== "WAIT") {
+    const stop = resolveProtectiveStop({
+      side: direction,
+      entry: lastPrice,
+      structure,
+      volumeProfile,
+      stopBufferPct: config.stopBufferPct,
+      impulseStop:
+        config.impulseVpPlaybookEnabled && impulseProfile?.ready
+          ? impulseProfile.stopHint
+          : null,
+    });
+    const usePocTp1 =
+      config.pocTp1MeanReversionEnabled &&
+      (auctionShadow?.modelMode === "MEAN_REVERSION" ||
+        auctionShadow?.priceVsValue === "inside");
+    const rewards = resolveRewardTargets({
+      side: direction,
+      entry: lastPrice,
+      stop,
+      structure,
+      minStructuralRR: config.minStructuralRR,
+      preferPoc: usePocTp1 ? volumeProfile?.poc ?? null : null,
+    });
+    const feeR =
+      (lastPrice * 2 * DEFAULT_COST_MODEL.feeBps) / 10_000 / Math.abs(lastPrice - stop);
+    const feesTooHigh = config.maxFeeR > 0 && feeR > config.maxFeeR;
+    if (rewards && !feesTooHigh) {
+      tradePlan = { stopLoss: stop, ...rewards };
+    } else {
+      const reason = rewards
+        ? `Stop too tight for fees: ${feeR.toFixed(2)}R round trip exceeds ${config.maxFeeR}R — veto ${direction}.`
+        : `Structural R:R below ${config.minStructuralRR}R to final target — veto ${direction}.`;
+      addNeutral({
+        id: rewards ? "stop_too_tight_for_fees" : "insufficient_room_to_run",
+        family: "structure",
+        source: "derived",
+        reason,
+      });
+      entryQualityNotes.push(reason);
+      entryGrade = "WAIT";
+      direction = "WAIT";
+    }
+  }
+
   // Phase 11 plugins: weight-0 neutrals only — never bump long/short or A+ flags.
   if (config.enableStrategyPlugins) {
     const pack = applyConfirmationPacks(input);
@@ -1423,33 +1478,9 @@ export function generateSignal(
   let structureTargets: TradingSignal["structureTargets"];
   const invalidation: string[] = [];
 
-  if (direction === "LONG" || direction === "SHORT") {
+  if (direction !== "WAIT" && tradePlan) {
     entry = lastPrice;
-    stopLoss = resolveProtectiveStop({
-      side: direction,
-      entry,
-      structure,
-      volumeProfile,
-      stopBufferPct: config.stopBufferPct,
-      impulseStop:
-        config.impulseVpPlaybookEnabled && impulseProfile?.ready
-          ? impulseProfile.stopHint
-          : null,
-    });
-    const usePocTp1 =
-      config.pocTp1MeanReversionEnabled &&
-      (auctionShadow?.modelMode === "MEAN_REVERSION" ||
-        auctionShadow?.priceVsValue === "inside");
-    const rewards = resolveRewardTargets({
-      side: direction,
-      entry,
-      stop: stopLoss,
-      structure,
-      minStructuralRR: config.minStructuralRR,
-      preferPoc: usePocTp1 ? volumeProfile?.poc ?? null : null,
-    })!;
-    takeProfit = rewards.takeProfit;
-    riskReward = rewards.riskReward;
+    ({ stopLoss, takeProfit, riskReward } = tradePlan);
     structureTargets = buildStructureTargets({
       side: direction,
       entry,

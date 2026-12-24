@@ -418,8 +418,9 @@ export function listOpenPaperTradeSymbols(): string[] {
 }
 
 /**
- * Price-only maintenance for OPEN paper trades when the symbol is not OF-focused.
- * Updates MFE/MAE and closes on stop / TP1 / activeMaxAge timeout.
+ * Price-only maintenance for OPEN paper trades the live lifecycle is not managing
+ * (symbol not OF-focused, or its in-memory signal was lost to a restart/refocus).
+ * Updates MFE/MAE and closes on activeMaxAge timeout, then stop / TP1.
  * Does not call generateSignal — measurement integrity only.
  */
 export function updateOpenPaperTradesByPrice(args: {
@@ -427,6 +428,8 @@ export function updateOpenPaperTradesByPrice(args: {
   price: number;
   now?: number;
   activeMaxAgeMs?: number;
+  /** Setup already managed tick-by-tick by the live lifecycle. */
+  excludeSetupId?: string;
 }): number {
   const now = args.now ?? Date.now();
   const activeMaxAgeMs = args.activeMaxAgeMs ?? 30 * 60_000;
@@ -454,6 +457,7 @@ export function updateOpenPaperTradesByPrice(args: {
 
   let closed = 0;
   for (const row of rows) {
+    if (row.setup_id === args.excludeSetupId) continue;
     const side = row.direction as "LONG" | "SHORT";
     const mfe = updateExtrema(side, row.entry, args.price, row.mfe, "mfe");
     const mae = updateExtrema(side, row.entry, args.price, row.mae, "mae");
@@ -462,7 +466,9 @@ export function updateOpenPaperTradesByPrice(args: {
     ).run(mfe, mae, now, row.setup_id);
 
     let lifecycle: string | null = null;
-    if (side === "LONG" && args.price <= row.stop_loss) lifecycle = "HIT_SL";
+    // Age first: after downtime the current price says nothing about TP/SL order.
+    if (now - row.opened_at > activeMaxAgeMs) lifecycle = "TIMEOUT";
+    else if (side === "LONG" && args.price <= row.stop_loss) lifecycle = "HIT_SL";
     else if (side === "SHORT" && args.price >= row.stop_loss) lifecycle = "HIT_SL";
     else {
       let tps: number[] = [];
@@ -476,9 +482,6 @@ export function updateOpenPaperTradesByPrice(args: {
         if (side === "LONG" && args.price >= tp1) lifecycle = "HIT_TP";
         else if (side === "SHORT" && args.price <= tp1) lifecycle = "HIT_TP";
       }
-    }
-    if (!lifecycle && now - row.opened_at > activeMaxAgeMs) {
-      lifecycle = "TIMEOUT";
     }
     if (!lifecycle) continue;
 

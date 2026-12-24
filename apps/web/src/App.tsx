@@ -1328,6 +1328,10 @@ function SignalBoard({
               <span>Win rate (CI)</span>
               <strong>{fmtWinRate(validation.performance as PerfSlice)}</strong>
             </div>
+            <div className="metric" title="Includes invalidated and timed-out trades, net of costs">
+              <span>All closed (avg R)</span>
+              <strong>{fmtAllOutcomes(validation.performance as PerfSlice)}</strong>
+            </div>
             <div className="metric">
               <span>Expectancy (net)</span>
               <strong>
@@ -1897,8 +1901,15 @@ type PerfSlice = {
   maxDrawdown?: number | null;
   averageMfe?: number | null;
   averageMae?: number | null;
+  allOutcomes?: { count: number; netWinners: number; averageR: number | null };
   claimable?: boolean;
 };
+
+function fmtAllOutcomes(p?: PerfSlice): string {
+  const all = p?.allOutcomes;
+  if (!all || all.averageR == null) return "n/a";
+  return `${all.averageR.toFixed(2)}R (n=${all.count})`;
+}
 
 function fmtWinRate(p?: PerfSlice): string {
   if (!p || p.winRate == null) return "n/a";

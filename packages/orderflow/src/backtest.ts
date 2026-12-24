@@ -166,7 +166,7 @@ export function backtestSignalEngine(
 
     if (
       (next.lifecycle === "CONFIRMED" || next.lifecycle === "ACTIVE") &&
-      (!previous || previous.setupId !== next.setupId || previous.direction === "WAIT")
+      openEntryBar == null
     ) {
       openEntryBar = i;
     }

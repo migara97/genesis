@@ -99,7 +99,7 @@ describe("applySignalLifecycle", () => {
     assert.equal(confirmed.direction, "LONG");
   });
 
-  it("invalidates when confirmations drop during confirmation dwell", () => {
+  it("drops an unconfirmed setup when confirmations lapse during the dwell", () => {
     const first = generateSignal({ ...longInput(95), timestamp: 1_000 }, std);
     const dwelling = applySignalLifecycle(undefined, first, 95, 1_000);
     assert.equal(dwelling.lifecycle, "PENDING_CONFIRM");
@@ -107,10 +107,9 @@ describe("applySignalLifecycle", () => {
       { symbol: "BTCUSDT", lastPrice: 95, timestamp: 2_000 },
       std,
     );
-    // Force same setupId path by merging wait onto prior setup via continueSetup semantics:
-    // different setupId + directional→WAIT while non-terminal → INVALIDATED at top level.
-    const lost = applySignalLifecycle(dwelling, { ...wait, setupId: dwelling.setupId, id: dwelling.setupId }, 95, 3_000);
-    assert.equal(lost.lifecycle, "INVALIDATED");
+    const lost = applySignalLifecycle(dwelling, wait, 95, 3_000);
+    assert.equal(lost.direction, "WAIT");
+    assert.notEqual(lost.lifecycle, "INVALIDATED");
   });
 
   it("marks HIT_SL when price crosses stop", () => {
@@ -178,7 +177,79 @@ describe("applySignalLifecycle", () => {
     assert.ok(mid + 0.001 < tp1, "fixture must stay below TP1");
   });
 
-  it("invalidates when confirmations drop to WAIT", () => {
+  it("applies the dwell after WAIT, not only to the first signal", () => {
+    const wait = generateSignal({ symbol: "BTCUSDT", lastPrice: 95, timestamp: 500 }, std);
+    const watching = applySignalLifecycle(undefined, wait, 95, 500);
+    const signal = generateSignal({ ...longInput(95), timestamp: 1_000 }, std);
+    const pending = applySignalLifecycle(watching, signal, 95, 1_000);
+    assert.equal(pending.lifecycle, "PENDING_CONFIRM");
+
+    // Changed supporting factors (new id) keep the dwell and the setup id.
+    const flicker = applySignalLifecycle(pending, { ...signal, id: "x", setupId: "x" }, 95, 9_000);
+    assert.equal(flicker.lifecycle, "PENDING_CONFIRM");
+    assert.equal(flicker.setupId, pending.setupId);
+
+    // Confirms on the plan at confirmation time, not the one from dwell start.
+    const confirmed = applySignalLifecycle(flicker, { ...signal, entry: 95.4 }, 95.4, 16_000);
+    assert.equal(confirmed.lifecycle, "CONFIRMED");
+    assert.equal(confirmed.entry, 95.4);
+    assert.equal(confirmed.setupOpenedAt, 16_000);
+  });
+
+  it("restarts the dwell when direction flips before confirmation", () => {
+    const signal = generateSignal({ ...longInput(95), timestamp: 1_000 }, std);
+    const pending = applySignalLifecycle(undefined, signal, 95, 1_000);
+    const flipped = applySignalLifecycle(
+      pending,
+      { ...signal, direction: "SHORT", setupId: "s", id: "s" },
+      95,
+      17_000,
+    );
+    assert.equal(flipped.lifecycle, "PENDING_CONFIRM");
+    assert.equal(flipped.setupOpenedAt, 17_000);
+  });
+
+  it("freezes the plan and id while open, and stops advertising a lapsed entry", () => {
+    const signal = generateSignal({ ...longInput(95), timestamp: 1_000 }, std);
+    const confirmed = applySignalLifecycle(undefined, signal, 95, 1_000, noDwell);
+    const replaced = applySignalLifecycle(
+      confirmed,
+      { ...signal, setupId: "other", id: "other", entry: 96, stopLoss: 94.99, takeProfit: [95.1] },
+      95.05,
+      2_000,
+      noDwell,
+    );
+    assert.equal(replaced.lifecycle, "ACTIVE");
+    assert.equal(replaced.setupId, confirmed.setupId);
+    assert.equal(replaced.stopLoss, confirmed.stopLoss);
+    assert.deepEqual(replaced.takeProfit, confirmed.takeProfit);
+  });
+
+  it("exits only on opposing evidence that persists without a break", () => {
+    const signal = generateSignal({ ...longInput(95), timestamp: 1_000 }, std);
+    const short: TradingSignal = { ...signal, direction: "SHORT", setupId: "s", id: "s" };
+    let state = applySignalLifecycle(undefined, signal, 95, 1_000, noDwell);
+    state = applySignalLifecycle(state, short, 95, 2_000, noDwell);
+    assert.equal(state.lifecycle, "ACTIVE");
+    assert.equal(state.direction, "LONG");
+    assert.equal(state.entryGrade, "WAIT");
+    state = applySignalLifecycle(state, signal, 95, 20_000, noDwell); // break resets the clock
+    assert.equal(state.opposingSince, undefined);
+    state = applySignalLifecycle(state, short, 95, 21_000, noDwell);
+    state = applySignalLifecycle(state, short, 95, 50_999, noDwell);
+    assert.equal(state.lifecycle, "ACTIVE");
+    state = applySignalLifecycle(state, short, 95, 51_000, noDwell);
+    assert.equal(state.lifecycle, "INVALIDATED");
+  });
+
+  it("times out an open trade at max age", () => {
+    const signal = generateSignal({ ...longInput(95), timestamp: 1_000 }, std);
+    const confirmed = applySignalLifecycle(undefined, signal, 95, 1_000, noDwell);
+    const late = applySignalLifecycle(confirmed, signal, 95, 1_001 + noDwell.activeMaxAgeMs, noDwell);
+    assert.equal(late.lifecycle, "TIMEOUT");
+  });
+
+  it("keeps an open trade when entry gates lapse to WAIT, and still honours its stop", () => {
     const signal = generateSignal({ ...longInput(95), timestamp: 1_000 }, std);
     const confirmed = applySignalLifecycle(undefined, signal, 95, 1_000, noDwell);
     const wait = generateSignal(
@@ -189,9 +260,12 @@ describe("applySignalLifecycle", () => {
       },
       std,
     );
-    const invalidated = applySignalLifecycle(confirmed, wait, 95, 2_000, noDwell);
-    assert.equal(invalidated.lifecycle, "INVALIDATED");
-    assert.equal(invalidated.setupId, confirmed.setupId);
+    const held = applySignalLifecycle(confirmed, wait, 95, 2_000, noDwell);
+    assert.equal(held.lifecycle, "ACTIVE");
+    assert.equal(held.setupId, confirmed.setupId);
+    assert.equal(held.entryGrade, "WAIT");
+    const stopped = applySignalLifecycle(held, wait, confirmed.stopLoss! - 0.01, 3_000, noDwell);
+    assert.equal(stopped.lifecycle, "HIT_SL");
   });
 
   it("holds terminal state to suppress immediate duplicate re-alerts", () => {
@@ -206,7 +280,7 @@ describe("applySignalLifecycle", () => {
     assert.equal(held.setupId, stopped.setupId);
   });
 
-  it("invalidates on opposing CHoCH warning while ACTIVE", () => {
+  it("invalidates on a sustained opposing CHoCH warning while ACTIVE", () => {
     const signal = generateSignal({ ...longInput(95), timestamp: 1_000 }, std);
     let state: TradingSignal = applySignalLifecycle(undefined, signal, 95, 1_000, noDwell);
     state = applySignalLifecycle(state, signal, 95.1, 1_500, noDwell);
@@ -234,7 +308,9 @@ describe("applySignalLifecycle", () => {
       stopLoss: state.stopLoss,
       takeProfit: state.takeProfit,
     };
-    const invalidated = applySignalLifecycle(state, candidate, 95.2, 2_000);
+    const warned = applySignalLifecycle(state, candidate, 95.2, 2_000);
+    assert.equal(warned.lifecycle, "ACTIVE");
+    const invalidated = applySignalLifecycle(warned, candidate, 95.2, 32_000);
     assert.equal(invalidated.lifecycle, "INVALIDATED");
   });
 });

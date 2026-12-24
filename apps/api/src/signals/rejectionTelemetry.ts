@@ -39,6 +39,7 @@ export function classifyRejectionReasons(signal: TradingSignal): { key: string; 
     else if (/Opposing CHoCH warning present/i.test(n)) push("choch_veto", n);
     else if (/Entry within .*swing/i.test(n)) push("swing_proximity", n);
     else if (/Structural R:R below|missing opposing level/i.test(n)) push("room_to_run", n);
+    else if (/Stop too tight for fees/i.test(n)) push("stop_too_tight_for_fees", n);
     else if (/Data not ready/i.test(n)) push("data_not_ready", n);
     else if (/Fewer than two independent|No directional setup after base/i.test(n))
       push("gate_not_met", n);

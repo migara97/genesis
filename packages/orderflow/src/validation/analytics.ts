@@ -1,4 +1,5 @@
 import type { MarketRegimeTag, PaperOutcome, PaperSetupClass } from "@of/shared";
+import { DEFAULT_LIFECYCLE_CONFIG } from "../signalLifecycle.js";
 import { PHASE8_GATES } from "./versions.js";
 
 export interface ClosedTradeSample {
@@ -22,6 +23,17 @@ export interface ClosedTradeSample {
   setupClass?: PaperSetupClass;
   primaryTimeframe?: string;
   configVersion?: string;
+}
+
+/**
+ * True when a trade was held far past the lifecycle max age. That only happens when the
+ * app was not running, so its exit price (and any "win") is not a real outcome.
+ */
+export function isStaleHold(
+  holdMs: number | null | undefined,
+  activeMaxAgeMs = DEFAULT_LIFECYCLE_CONFIG.activeMaxAgeMs,
+): boolean {
+  return holdMs != null && holdMs > activeMaxAgeMs * 2;
 }
 
 export interface AccuracyGates {
@@ -113,6 +125,8 @@ export interface PerformanceReport {
   averageMfe: number | null;
   averageMae: number | null;
   falsePositiveRate: number | null;
+  /** Every closed setup incl. INVALIDATED/TIMEOUT/EXPIRED, net of costs. Does not feed the gates. */
+  allOutcomes: { count: number; netWinners: number; averageR: number | null };
   sampleNote: string;
 }
 
@@ -182,6 +196,8 @@ export function computePerformance(
       s.outcome === "INVALIDATED" || s.outcome === "TIMEOUT" || s.outcome === "EXPIRED",
   ).length;
   const confirmedLike = closed.length + fps;
+  const ended = samples.filter((s) => s.outcome !== "OPEN");
+  const endedR = ended.map((s) => s.rMultiple).filter((n): n is number => n != null);
 
   return {
     totalSetups: samples.length + unresolvedCount,
@@ -209,6 +225,11 @@ export function computePerformance(
     averageMfe: mfes.length ? mfes.reduce((a, b) => a + b, 0) / mfes.length : null,
     averageMae: maes.length ? maes.reduce((a, b) => a + b, 0) / maes.length : null,
     falsePositiveRate: confirmedLike ? fps / confirmedLike : null,
+    allOutcomes: {
+      count: ended.length,
+      netWinners: ended.filter((s) => s.netPnl > 0).length,
+      averageR: endedR.length ? endedR.reduce((a, b) => a + b, 0) / endedR.length : null,
+    },
     sampleNote:
       closed.length === 0
         ? "No HIT_TP/HIT_SL resolved trades — win rate undefined (not zero edge)."
