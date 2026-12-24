@@ -240,16 +240,21 @@ export function listMarkets(query: MarketListQuery): { total: number; items: Mar
 export function getInstrument(
   exchange: string,
   symbol: string,
-): { symbol: string; status: InstrumentStatus; tickSize: number } | null {
+): { symbol: string; status: InstrumentStatus; tickSize: number; lotSize: number } | null {
   const row = db
     .prepare(
-      "SELECT symbol, status, tick_size FROM instruments WHERE exchange = ? AND symbol = ?",
+      "SELECT symbol, status, tick_size, lot_size FROM instruments WHERE exchange = ? AND symbol = ?",
     )
     .get(exchange, symbol.toUpperCase()) as
-    | { symbol: string; status: InstrumentStatus; tick_size: number }
+    | { symbol: string; status: InstrumentStatus; tick_size: number; lot_size: number }
     | undefined;
   if (!row) return null;
-  return { symbol: row.symbol, status: row.status, tickSize: row.tick_size };
+  return {
+    symbol: row.symbol,
+    status: row.status,
+    tickSize: row.tick_size,
+    lotSize: row.lot_size,
+  };
 }
 
 export function getTickerStats(

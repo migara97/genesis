@@ -55,6 +55,7 @@ export async function placeOrder(body: {
   quantity: number;
   price?: number;
   stopPrice?: number;
+  reduceOnly?: boolean;
   confirmLiveTrading?: boolean;
 }): Promise<OrderRecord> {
   const res = await fetch("/api/orders", {

@@ -6,6 +6,7 @@ import type { PlaceOrderRequest } from "@of/shared";
 import { createMarketDataAdapter } from "@of/exchange";
 import { config } from "./config.js";
 import { applyTlsEnv } from "./tls.js";
+import { registerSecurity, resolveBindHost, riskPatchSchema } from "./security.js";
 import { setTlsInfo, buildHealthPayload, buildPrometheusMetrics } from "./ops/status.js";
 import { listSecretsMasked, rotateEncryption, upsertSecret } from "./secrets/store.js";
 import { executionService } from "./execution.js";
@@ -51,7 +52,8 @@ const app = Fastify({
 });
 app.log.info({ tls: tlsBoot }, "TLS bootstrap");
 
-await app.register(cors, { origin: true });
+registerSecurity(app, { token: config.apiToken, webOrigins: config.webOrigins });
+await app.register(cors, { origin: config.webOrigins });
 await app.register(websocket);
 
 app.get("/health", async () => buildHealthPayload(executionService.getMode()));
@@ -119,9 +121,15 @@ app.get("/api/microstructure", async (req, reply) => {
 app.get("/api/scanner", async () => getScannerSnapshot());
 
 app.get("/api/risk", async () => executionService.getRisk());
-app.put("/api/risk", async (req) => {
-  const body = req.body as Record<string, unknown>;
-  return executionService.setRisk(body);
+app.put("/api/risk", async (req, reply) => {
+  const body = riskPatchSchema.safeParse(req.body);
+  if (!body.success) {
+    const error = body.error.issues
+      .map((i) => `${i.path.join(".") || "body"}: ${i.message}`)
+      .join("; ");
+    return reply.code(400).send({ error });
+  }
+  return executionService.setRisk(body.data);
 });
 
 app.get("/api/mode", async () => ({
@@ -129,6 +137,7 @@ app.get("/api/mode", async () => ({
   defaultMode: "PAPER",
   liveRequiresConfirmation: true,
   liveExchange: "binance",
+  liveTestnet: config.binanceTestnet,
   exchangeOkForLive: config.exchange === "binance",
 }));
 
@@ -156,7 +165,7 @@ app.post("/api/emergency-clear", async () => {
   return { ok: true, emergencyShutdown: false };
 });
 
-app.get("/api/positions", async () => executionService.listPositions());
+app.get("/api/positions", async () => executionService.getPositions());
 app.get("/api/orders", async () => executionService.listOrders());
 
 app.post("/api/orders", async (req, reply) => {
@@ -539,9 +548,11 @@ try {
   // if the exchange is temporarily unreachable.
   const initialSymbol = config.symbols[0] ?? "BTC-USDT-SWAP";
   marketHub.bootstrapSymbols([initialSymbol]);
-  await app.listen({ port: config.port, host: config.host });
+  const bind = resolveBindHost(config.host, config.apiToken);
+  if (bind.warning) app.log.warn(bind.warning);
+  await app.listen({ port: config.port, host: bind.host });
   app.log.info(
-    `Order Flow API listening on ${config.host}:${config.port} mode=${executionService.getMode()} streaming=${initialSymbol} exchange=${config.exchange}`,
+    `Order Flow API listening on ${bind.host}:${config.port} mode=${executionService.getMode()} streaming=${initialSymbol} exchange=${config.exchange}`,
   );
   void marketHub.focus(initialSymbol, null, { source: "boot" });
   marketHub.startFocusRotation(app.log);

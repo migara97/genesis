@@ -4,7 +4,11 @@ import type { ExecutionMode } from "@of/shared";
 
 const schema = z.object({
   PORT: z.coerce.number().default(8080),
-  HOST: z.string().default("0.0.0.0"),
+  HOST: z.string().default("127.0.0.1"),
+  /** Required to listen beyond this machine; then every call needs it as a Bearer token. */
+  API_TOKEN: z.string().optional().default(""),
+  /** Browser origins allowed to call the API (comma-separated). */
+  WEB_ORIGINS: z.string().default("http://localhost:5173,http://127.0.0.1:5173"),
   EXCHANGE: z.enum(["okx", "binance", "bybit"]).default("okx"),
   DEFAULT_SYMBOLS: z.string().default("BTC-USDT-SWAP"),
   EXECUTION_MODE: z.enum(["ANALYSIS_ONLY", "PAPER", "LIVE"]).default("PAPER"),
@@ -21,6 +25,8 @@ const schema = z.object({
   FOCUS_ROTATION_MS: z.coerce.number().default(900_000),
   BINANCE_API_KEY: z.string().optional().default(""),
   BINANCE_API_SECRET: z.string().optional().default(""),
+  /** Send LIVE orders to the Binance futures testnet (needs testnet keys). */
+  BINANCE_TESTNET: z.string().optional().default(""),
   ENCRYPTION_KEY: z.string().default("dev-only-change-me"),
   /** Phase 10: path to corporate CA bundle (also sets NODE_EXTRA_CA_CERTS). */
   TLS_CA_FILE: z.string().optional().default(""),
@@ -41,6 +47,10 @@ const validationLockConfig =
 export const config = {
   port: env.PORT,
   host: env.HOST,
+  apiToken: env.API_TOKEN.trim(),
+  webOrigins: env.WEB_ORIGINS.split(",")
+    .map((s) => s.trim())
+    .filter(Boolean),
   exchange: env.EXCHANGE,
   symbols: env.DEFAULT_SYMBOLS.split(",")
     .map((s) => s.trim().toUpperCase())
@@ -51,6 +61,8 @@ export const config = {
   focusRotationMs: env.FOCUS_ROTATION_MS,
   binanceApiKey: env.BINANCE_API_KEY,
   binanceApiSecret: env.BINANCE_API_SECRET,
+  binanceTestnet:
+    env.BINANCE_TESTNET === "1" || env.BINANCE_TESTNET.toLowerCase() === "true",
   encryptionKey: env.ENCRYPTION_KEY,
   tlsCaFile: env.TLS_CA_FILE,
   tlsInsecure:
