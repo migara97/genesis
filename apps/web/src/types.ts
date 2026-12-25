@@ -512,7 +512,7 @@ export interface MarketSnapshot {
   lastPrice: number;
   timestamp: number;
   primaryInterval?: string;
-  book?: { bids: BookLevel[]; asks: BookLevel[] };
+  book?: { bids: BookLevel[]; asks: BookLevel[]; timestamp: number };
   dom?: DomMetrics;
   cvd?: CvdState;
   /** Last closed footprint interval (Signal Engine). */

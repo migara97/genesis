@@ -49,6 +49,7 @@ import type {
 import { CandleChart } from "./CandleChart";
 import { DepthChart } from "./DepthChart";
 import { Markets } from "./Markets";
+import { RunningCoins } from "./RunningCoins";
 import { ScannerPanel } from "./ScannerPanel";
 import { readStoredPrimaryInterval, useMarketSocket } from "./useMarketSocket";
 
@@ -325,6 +326,7 @@ export default function App() {
       ) : null}
 
       <div className="desk-strip">
+        <RunningCoins selected={symbol} onSelect={selectSymbol} />
         <Markets selected={symbol} onSelect={selectSymbol} />
         <ScannerPanel selected={symbol} onSelect={selectSymbol} />
       </div>

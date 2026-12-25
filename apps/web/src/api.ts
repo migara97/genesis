@@ -3,6 +3,7 @@ import type {
   Candle,
   ExecutionMode,
   MarketListing,
+  MarketSnapshot,
   OrderRecord,
   Position,
   RiskConfig,
@@ -246,6 +247,10 @@ export async function fetchParityReport(
   if (opts?.run) search.set("run", "1");
   if (opts?.maxTicks != null) search.set("maxTicks", String(opts.maxTicks));
   return json(await fetch(`/api/validation/parity?${search.toString()}`));
+}
+
+export async function fetchSnapshots(): Promise<MarketSnapshot[]> {
+  return json(await fetch("/api/snapshots"));
 }
 
 export async function fetchHealth(): Promise<Record<string, unknown>> {
