@@ -2,7 +2,7 @@ import Fastify from "fastify";
 import cors from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import { z } from "zod";
-import type { PlaceOrderRequest } from "@of/shared";
+import type { MarketSnapshot, PlaceOrderRequest } from "@of/shared";
 import { createMarketDataAdapter } from "@of/exchange";
 import { config } from "./config.js";
 import { applyTlsEnv } from "./tls.js";
@@ -490,7 +490,11 @@ app.register(async (instance) => {
       snapshots: marketHub.listSnapshots(),
     });
 
-    const onSnap = (snap: unknown) => send("snapshot", snap);
+    // Tracked symbols publish in the background; a client only needs the one it shows.
+    let viewing: string | null = null;
+    const onSnap = (snap: MarketSnapshot) => {
+      if (snap.symbol === (viewing ?? marketHub.getDeskSymbol())) send("snapshot", snap);
+    };
     const onHealth = (health: unknown) => send("health", health);
     const onAlert = (fire: unknown) => send("alert", fire);
     marketHub.on("snapshot", onSnap);
@@ -523,6 +527,7 @@ app.register(async (instance) => {
             return;
           }
           marketHub.setTickSize(symbol, instrument.tickSize);
+          viewing = symbol;
           // User desk selection pins focus so Phase 8 rotation cannot steal the tape.
           void marketHub.focus(symbol, msg.primaryInterval, { source: "user" });
         }
@@ -547,6 +552,10 @@ try {
   // Always bind HTTP/WS first so the UI proxy does not get ECONNREFUSED
   // if the exchange is temporarily unreachable.
   const initialSymbol = config.symbols[0] ?? "BTC-USDT-SWAP";
+  for (const symbol of config.trackedSymbols) {
+    const instrument = getInstrument(config.exchange, symbol);
+    if (instrument) marketHub.setTickSize(symbol, instrument.tickSize);
+  }
   marketHub.bootstrapSymbols([initialSymbol]);
   const bind = resolveBindHost(config.host, config.apiToken);
   if (bind.warning) app.log.warn(bind.warning);

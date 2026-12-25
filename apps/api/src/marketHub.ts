@@ -87,6 +87,8 @@ const SESSION_DAY_CANDLE_LIMIT = 5;
 const MTF_REFRESH_MS = 5 * 60_000;
 /** Re-fetch primary TF klines so the desk chart / structure stay near live. */
 const PRIMARY_CANDLE_REFRESH_MS = 30_000;
+/** Without an open trade, signals are re-evaluated at most this often per symbol. */
+const SIGNAL_THROTTLE_MS = 250;
 /** REST poll for OPEN paper symbols that are not currently OF-focused. */
 const ORPHAN_PAPER_POLL_MS = 60_000;
 
@@ -151,6 +153,9 @@ export class MarketHub extends EventEmitter {
   private primaryInterval: DeskPrimaryInterval = resolvePrimaryInterval(PRIMARY_INTERVAL);
   /** Coalesce high-frequency trade/book updates so each symbol publishes at most ~5 Hz. */
   private snapshotTimers = new Map<string, NodeJS.Timeout>();
+  /** Symbol shown on the desk; tracked symbols stream alongside it. */
+  private deskSymbol: string | null = null;
+  private signalTimers = new Map<string, NodeJS.Timeout>();
   /** Phase 8: rotate OF focus across DEFAULT_SYMBOLS. */
   private rotationTimer: NodeJS.Timeout | null = null;
   private rotationIndex = 0;
@@ -221,8 +226,19 @@ export class MarketHub extends EventEmitter {
     }
   }
 
+  /** Streamed symbols, desk symbol first. */
   streamingSymbols(): string[] {
-    return [...this.states.keys()];
+    const keys = [...this.states.keys()];
+    const desk = this.deskSymbol;
+    return desk && this.states.has(desk) ? [desk, ...keys.filter((k) => k !== desk)] : keys;
+  }
+
+  getDeskSymbol(): string | null {
+    return this.deskSymbol;
+  }
+
+  private streamSet(desk: string): string[] {
+    return [...new Set([desk, ...config.trackedSymbols])];
   }
 
   /**
@@ -235,7 +251,8 @@ export class MarketHub extends EventEmitter {
       this.rotationTimer = null;
     }
     const ms = config.focusRotationMs;
-    if (!ms || ms <= 0 || config.symbols.length < 2) {
+    // Tracked symbols stream continuously, so there is nothing to rotate.
+    if (!ms || ms <= 0 || config.symbols.length < 2 || config.trackedSymbols.length > 0) {
       log?.info(
         { focusRotationMs: ms, symbols: config.symbols.length },
         "focus rotation disabled",
@@ -315,7 +332,8 @@ export class MarketHub extends EventEmitter {
   }
 
   /**
-   * Stream order-flow for one symbol. Other catalog rows stay on the ticker feed.
+   * Put a symbol on the desk and stream it with the tracked symbols. Other catalog rows
+   * stay on the ticker feed. Moving between streamed symbols does not reconnect.
    * Rapid user subscribes are debounced so multi-tab fights do not thrash the exchange WS.
    */
   async focus(
@@ -356,13 +374,14 @@ export class MarketHub extends EventEmitter {
 
     const nextPrimary =
       primaryInterval != null ? resolvePrimaryInterval(primaryInterval) : this.primaryInterval;
-    const keys = [...this.states.keys()];
-    const sameSymbol =
-      keys.length === 1 && keys[0] === normalized && this.states.has(normalized);
+    const wanted = this.streamSet(normalized);
+    const sameStreams =
+      wanted.length === this.states.size && wanted.every((s) => this.states.has(s));
     const samePrimary = this.primaryInterval === nextPrimary;
 
     // Duplicate WS subscribe / hello must NOT reconnect — that reloads footprint + churns Signal Engine.
-    if (sameSymbol && samePrimary && (this.started || this.connecting)) {
+    if (sameStreams && samePrimary && (this.started || this.connecting)) {
+      this.deskSymbol = normalized;
       this.pendingFocus = null;
       if (this.focusDebounceTimer) {
         clearTimeout(this.focusDebounceTimer);
@@ -373,17 +392,20 @@ export class MarketHub extends EventEmitter {
     }
 
     // Primary TF-only change: refresh candles in place. Keep tape/CVD/footprint/signal memory.
-    if (sameSymbol && !samePrimary && this.started) {
+    if (sameStreams && !samePrimary && this.started) {
+      this.deskSymbol = normalized;
       this.setPrimaryInterval(primaryInterval);
       const rotIdx = config.symbols.indexOf(normalized);
       if (rotIdx >= 0) this.rotationIndex = rotIdx;
-      void this.loadMultiTimeframe(normalized)
-        .then(() => {
-          this.scheduleMtfRefresh(normalized);
-          this.recomputeSignal(normalized);
-          this.publish(normalized);
-        })
-        .catch((err) => this.emit("error", err));
+      for (const key of wanted) {
+        void this.loadMultiTimeframe(key)
+          .then(() => {
+            this.scheduleMtfRefresh(key);
+            this.recomputeSignal(key);
+            this.publish(key);
+          })
+          .catch((err) => this.emit("error", err));
+      }
       return;
     }
 
@@ -426,8 +448,10 @@ export class MarketHub extends EventEmitter {
         // The next connect replaces the socket.
       }
       if (gen !== this.generation) return;
+      this.deskSymbol = normalized;
+      const wanted = this.streamSet(normalized);
       for (const key of [...this.states.keys()]) {
-        if (key !== normalized) {
+        if (!wanted.includes(key)) {
           const stale = this.states.get(key);
           if (stale?.mtfRefreshTimer) clearInterval(stale.mtfRefreshTimer);
           if (stale?.primaryCandleTimer) clearInterval(stale.primaryCandleTimer);
@@ -435,14 +459,14 @@ export class MarketHub extends EventEmitter {
           this.states.delete(key);
         }
       }
-      for (const key of [...this.snapshotTimers.keys()]) {
-        if (key !== normalized) {
-          const timer = this.snapshotTimers.get(key);
-          if (timer) clearTimeout(timer);
-          this.snapshotTimers.delete(key);
+      for (const timers of [this.snapshotTimers, this.signalTimers]) {
+        for (const [key, timer] of [...timers]) {
+          if (wanted.includes(key)) continue;
+          clearTimeout(timer);
+          timers.delete(key);
         }
       }
-      this.bootstrapSymbols([normalized]);
+      this.bootstrapSymbols(wanted);
       // Keep desk health green during the brief reconnect gap.
       for (const state of this.states.values()) {
         state.health = {
@@ -455,10 +479,10 @@ export class MarketHub extends EventEmitter {
         exchange: this.adapter.id,
         connected: true,
         reconnectAttempts: 0,
-        symbols: [normalized],
+        symbols: wanted,
         lastError: `Switching to ${normalized}…`,
       });
-      await this.start([normalized], gen);
+      await this.start(wanted, gen);
     } finally {
       this.focusApplying = false;
     }
@@ -586,7 +610,7 @@ export class MarketHub extends EventEmitter {
   }
 
   listSnapshots(): MarketSnapshot[] {
-    return [...this.states.keys()]
+    return this.streamingSymbols()
       .map((s) => this.getSnapshot(s))
       .filter((x): x is MarketSnapshot => !!x);
   }
@@ -594,10 +618,40 @@ export class MarketHub extends EventEmitter {
   private onTrade(trade: TradeTick): void {
     const state = this.states.get(trade.symbol);
     if (!state) return;
-    archiveTradeTick(trade);
+    this.archiveDeskTrade(trade);
     this.applyTradeTick(trade, state, { live: true });
-    this.recomputeSignal(trade.symbol);
+    this.scheduleSignal(trade.symbol);
     this.publish(trade.symbol);
+  }
+
+  /** Only the desk symbol's tape is kept; archiving every stream would triple DB growth. */
+  private archiveDeskTrade(trade: TradeTick): void {
+    if (trade.symbol === this.deskSymbol) archiveTradeTick(trade);
+  }
+
+  /**
+   * An open trade is checked on every tick so no stop or target touch is missed;
+   * otherwise ticks are coalesced to keep several streams affordable.
+   */
+  private scheduleSignal(symbol: string): void {
+    const signal = this.states.get(symbol)?.signal;
+    const open =
+      signal != null &&
+      signal.direction !== "WAIT" &&
+      (signal.lifecycle === "CONFIRMED" || signal.lifecycle === "ACTIVE");
+    if (open) {
+      this.recomputeSignal(symbol);
+      return;
+    }
+    if (this.signalTimers.has(symbol)) return;
+    this.signalTimers.set(
+      symbol,
+      setTimeout(() => {
+        this.signalTimers.delete(symbol);
+        this.recomputeSignal(symbol);
+        this.publish(symbol);
+      }, SIGNAL_THROTTLE_MS),
+    );
   }
 
   /**
@@ -615,7 +669,7 @@ export class MarketHub extends EventEmitter {
         const state = this.states.get(symbol);
         if (!state || state.sessionTrades.length > 0) continue;
         for (const trade of trades) {
-          archiveTradeTick(trade);
+          this.archiveDeskTrade(trade);
           this.applyTradeTick(trade, state, { live: false });
         }
         this.refreshLiveFootprint(symbol);
@@ -681,8 +735,8 @@ export class MarketHub extends EventEmitter {
     }
     if (state.dom.mid) state.lastPrice = state.dom.mid;
     archiveDomSnapshot(book);
-    this.recomputeMicrostructure(book.symbol);
-    this.recomputeSignal(book.symbol);
+    // The signal pass also refreshes the microstructure panels.
+    this.scheduleSignal(book.symbol);
     this.publish(book.symbol);
   }
 

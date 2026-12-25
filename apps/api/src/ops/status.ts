@@ -27,6 +27,7 @@ export function buildHealthPayload(executionMode: string) {
     mode: executionMode,
     symbols: streaming,
     configuredSymbols: config.symbols,
+    trackedSymbols: config.trackedSymbols,
     exchange: config.exchange,
     validationLockConfig: config.validationLockConfig,
     focusRotationMs: config.focusRotationMs,

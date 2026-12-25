@@ -19,6 +19,7 @@ const TRADE_WATCHDOG_MS = 12_000;
 const TRADE_WATCHDOG_MIN_DEPTH = 5;
 /** Sockets can stay "open" with zero frames — reconnect so OF panels do not freeze together. */
 const STALE_FEED_MS = 45_000;
+const BOOK_RESYNC_RETRY_MS = 5_000;
 
 interface DepthEvent {
   e: string;
@@ -369,13 +370,8 @@ export class BinanceFuturesMarketDataAdapter implements ExchangeMarketDataAdapte
   }
 
   private async bootstrapBooks(): Promise<void> {
-    for (const symbol of this.symbols) {
-      const snap = await this.fetchOrderBookSnapshot(symbol, 1000);
-      const book = new LocalBook(symbol);
-      book.resetFromSnapshot(snap);
-      this.books.set(symbol, book);
-      this.handlers?.onBook(book.toSnapshot(this.id));
-    }
+    // One symbol's failure must not leave the others without a book.
+    for (const symbol of this.symbols) await this.resyncBook(symbol);
   }
 
   private onMessage(raw: string): void {
@@ -428,6 +424,7 @@ export class BinanceFuturesMarketDataAdapter implements ExchangeMarketDataAdapte
   }
 
   private async resyncBook(symbol: string): Promise<void> {
+    const connId = this.connId;
     try {
       const snap = await this.fetchOrderBookSnapshot(symbol, 1000);
       const book = this.books.get(symbol) ?? new LocalBook(symbol);
@@ -436,6 +433,10 @@ export class BinanceFuturesMarketDataAdapter implements ExchangeMarketDataAdapte
       this.handlers?.onBook(book.toSnapshot(this.id));
     } catch (err) {
       this.handlers?.onError?.(err as Error);
+      // An unsynced book only buffers, so nothing else would ask for a new snapshot.
+      setTimeout(() => {
+        if (this.shouldRun && connId === this.connId) void this.resyncBook(symbol);
+      }, BOOK_RESYNC_RETRY_MS);
     }
   }
 

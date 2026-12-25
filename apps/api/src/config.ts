@@ -11,6 +11,8 @@ const schema = z.object({
   WEB_ORIGINS: z.string().default("http://localhost:5173,http://127.0.0.1:5173"),
   EXCHANGE: z.enum(["okx", "binance", "bybit"]).default("okx"),
   DEFAULT_SYMBOLS: z.string().default("BTC-USDT-SWAP"),
+  /** Symbols the engine always streams and paper-trades, whatever the desk shows. Empty = desk symbol only. */
+  TRACKED_SYMBOLS: z.string().optional().default(""),
   EXECUTION_MODE: z.enum(["ANALYSIS_ONLY", "PAPER", "LIVE"]).default("PAPER"),
   FOOTPRINT_INTERVAL_MS: z.coerce.number().default(60_000),
   /** Phase 8: freeze signal/lifecycle/cost fingerprint (default on in PAPER). */
@@ -41,6 +43,15 @@ const schema = z.object({
 
 const env = schema.parse(process.env);
 
+const parseSymbols = (list: string): string[] => [
+  ...new Set(
+    list
+      .split(",")
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean),
+  ),
+];
+
 const validationLockConfig =
   env.VALIDATION_LOCK_CONFIG ?? env.EXECUTION_MODE === "PAPER";
 
@@ -52,9 +63,8 @@ export const config = {
     .map((s) => s.trim())
     .filter(Boolean),
   exchange: env.EXCHANGE,
-  symbols: env.DEFAULT_SYMBOLS.split(",")
-    .map((s) => s.trim().toUpperCase())
-    .filter(Boolean),
+  symbols: parseSymbols(env.DEFAULT_SYMBOLS),
+  trackedSymbols: parseSymbols(env.TRACKED_SYMBOLS),
   executionMode: env.EXECUTION_MODE as ExecutionMode,
   footprintIntervalMs: env.FOOTPRINT_INTERVAL_MS,
   validationLockConfig,
