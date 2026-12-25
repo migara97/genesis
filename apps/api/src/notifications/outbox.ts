@@ -12,7 +12,8 @@ export type SignalNotifyEventType =
   | "SIGNAL_INVALIDATED"
   | "TAKE_PROFIT_REACHED"
   | "STOP_LOSS_REACHED"
-  | "SIGNAL_EXPIRED";
+  | "SIGNAL_EXPIRED"
+  | "TRADE_CLOSED";
 
 export interface NotificationPayload {
   title: string;

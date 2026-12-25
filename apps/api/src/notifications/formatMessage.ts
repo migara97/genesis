@@ -8,7 +8,7 @@ export interface FormatContext {
   eventType: SignalNotifyEventType;
 }
 
-function fmt(n: number | undefined | null, digits = 6): string {
+export function formatPrice(n: number | undefined | null, digits = 6): string {
   if (n == null || !Number.isFinite(n)) return "-";
   if (Math.abs(n) >= 100) return n.toFixed(2);
   if (Math.abs(n) >= 1) return n.toFixed(4);
@@ -104,13 +104,13 @@ export function formatSignalNotification(
     `Setup: ${signal.setupId.slice(0, 12)}`,
     "",
     "ENTRY DETAILS:",
-    `- Entry Price: ${signal.entry != null ? fmt(signal.entry) : "-"}`,
-    `- Stop-Loss: ${signal.stopLoss != null ? fmt(signal.stopLoss) : "-"}`,
-    `- Take Profit 1: ${tps[0] != null ? fmt(tps[0]) : "-"}`,
-    `- Take Profit 2: ${tps[1] != null ? fmt(tps[1]) : "-"}`,
-    `- Take Profit 3: ${tps[2] != null ? fmt(tps[2]) : "-"}`,
+    `- Entry Price: ${signal.entry != null ? formatPrice(signal.entry) : "-"}`,
+    `- Stop-Loss: ${signal.stopLoss != null ? formatPrice(signal.stopLoss) : "-"}`,
+    `- Take Profit 1: ${tps[0] != null ? formatPrice(tps[0]) : "-"}`,
+    `- Take Profit 2: ${tps[1] != null ? formatPrice(tps[1]) : "-"}`,
+    `- Take Profit 3: ${tps[2] != null ? formatPrice(tps[2]) : "-"}`,
     `- Risk/Reward: ${signal.riskReward != null ? `${signal.riskReward.toFixed(2)}R` : "-"}`,
-    `- Last Price: ${fmt(ctx.price)}`,
+    `- Last Price: ${formatPrice(ctx.price)}`,
     "",
     "ORDER FLOW CONFIRMATION:",
     `- Footprint / OF: ${ofLine(signal)}`,

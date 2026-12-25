@@ -2167,8 +2167,8 @@ function SettingsPanel({ onClose }: { onClose: () => void }) {
 
         <div className="desk-kicker">Signal notifications (PAPER)</div>
         <p className="disclaimer">
-          In-app can show approaching / TP / SL. Telegram sends only when STATUS is ENTRY
-          CONFIRMED (A+ setup). Favorite the symbol first. No automatic real-money orders.
+          In-app can show approaching / TP / SL. Telegram sends when a trade opens
+          (ENTRY CONFIRMED, A+ setup) and when it closes. Favorite the symbol first. No automatic real-money orders.
         </p>
         {prefs ? (
           <div className="chip-row" style={{ flexWrap: "wrap", gap: 8 }}>

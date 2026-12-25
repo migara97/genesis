@@ -243,7 +243,8 @@ export function evaluateSignalNotifications(args: {
     }
 
     // Telegram: ONLY STATUS "ENTRY CONFIRMED" (HQ_BUY / HQ_SELL / ENTRY_CONFIRMED).
-    // Never send approaching / TP / SL / invalidated / expired on Telegram.
+    // Never send approaching / TP / SL / invalidated / expired here; closed trades are
+    // announced by notifyTradeClosed from the paper ledger.
     if (
       prefs.telegramEnabled &&
       hasEntryPlan(args.next) &&

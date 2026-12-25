@@ -16,6 +16,7 @@ import {
   type CostModelConfig,
 } from "@of/orderflow";
 import { db } from "../db.js";
+import { notifyTradeClosed } from "../notifications/tradeClosed.js";
 import { config } from "../config.js";
 
 const CONFIG_VERSION = fingerprintConfig({});
@@ -407,6 +408,19 @@ export function syncPaperTradeFromLifecycle(args: {
     now,
     next.setupId,
   );
+  try {
+    notifyTradeClosed({
+      signal: next,
+      exitPrice: args.price,
+      openedAt,
+      closedAt: now,
+      netPnl: net,
+      rMultiple,
+      partialExits: fills.length,
+    });
+  } catch {
+    // A notification failure must never affect the ledger.
+  }
 }
 
 /** Symbols with OPEN paper rows — used to keep TP/SL updates across focus rotation. */
