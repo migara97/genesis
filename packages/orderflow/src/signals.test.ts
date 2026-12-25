@@ -975,6 +975,31 @@ describe("generateSignal", () => {
     assert.ok(signal.score.factors.some((f) => f.id === "insufficient_room_to_run"));
   });
 
+  it("vetoes a low-quality break but not an unknown one", () => {
+    const run = (breakQuality: number, hangDetected = false) =>
+      generateSignal(
+        {
+          ...baseLongInput(),
+          axiaQuality: {
+            deltaEfficiency: 0.5,
+            breakQuality,
+            hangBars: 0,
+            hangDetected,
+            highLowFormation: "other",
+            absorptionPersistence: 0,
+            notes: [],
+            evidence: [],
+            mutatesScores: false,
+          },
+        },
+        std,
+      ).direction;
+    assert.equal(run(0), "LONG"); // 0 = no active break/retest, so nothing to judge
+    assert.equal(run(0.15), "WAIT");
+    assert.equal(run(0, true), "WAIT");
+    assert.equal(run(0.85), "LONG");
+  });
+
   it("R4: default config keeps plugins off so auction shadow cannot alter gates", () => {
     assert.equal(DEFAULT_SIGNAL_CONFIG.enableStrategyPlugins, false);
     const signal = generateSignal(baseLongInput());

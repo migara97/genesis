@@ -286,3 +286,23 @@ CREATE TABLE IF NOT EXISTS dom_tape (
 
 CREATE INDEX IF NOT EXISTS idx_dom_tape_lookup
   ON dom_tape(exchange, symbol, timestamp);
+
+-- Measurement only: entries that passed every filter, ignoring the target-distance rule.
+-- Outcomes are computed later from public 1m candles (npm run shadow:report -w @of/api).
+CREATE TABLE IF NOT EXISTS shadow_signals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  symbol TEXT NOT NULL,
+  exchange TEXT NOT NULL,
+  side TEXT NOT NULL,
+  opened_at INTEGER NOT NULL,
+  entry REAL NOT NULL,
+  stop_loss REAL NOT NULL,
+  target_blocked INTEGER NOT NULL,
+  config_version TEXT NOT NULL,
+  long_score REAL,
+  short_score REAL,
+  confirmations TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_shadow_signals_lookup
+  ON shadow_signals(symbol, opened_at);

@@ -1319,10 +1319,11 @@ export function generateSignal(
     }
 
     if (direction !== "WAIT" && config.axiaHangVetoEnabled && axiaQuality) {
-      if (
-        axiaQuality.hangDetected ||
-        axiaQuality.breakQuality < config.axiaHangBreakQualityMax
-      ) {
+      // breakQuality 0 means no active break/retest to judge, not a bad break.
+      const lowQuality =
+        axiaQuality.breakQuality > 0 &&
+        axiaQuality.breakQuality < config.axiaHangBreakQualityMax;
+      if (axiaQuality.hangDetected || lowQuality) {
         direction = demote(
           "axia_hang_veto",
           "orderflow",

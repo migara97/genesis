@@ -4,8 +4,9 @@ import { DEFAULT_SIGNAL_CONFIG, type SignalEngineConfig } from "../signals.js";
 import { DEFAULT_COST_MODEL, type CostModelConfig } from "./costModel.js";
 
 /** Semver-ish engine label for journal rows. Bump when measurement contract changes. */
+/** 0.18.1: no active break/retest no longer counts as a low-quality break. */
 /** 0.18: entry dwell always applies; open trades no longer exit on entry gates lapsing. */
-export const SIGNAL_ENGINE_VERSION = "0.18.0-exit-rules";
+export const SIGNAL_ENGINE_VERSION = "0.18.1-idle-break";
 
 /** Phase 8 claim floors — below these, accuracy stays undefined. */
 export const PHASE8_GATES = {

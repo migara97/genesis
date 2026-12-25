@@ -71,6 +71,7 @@ import {
   updateOpenPaperTradesByPrice,
 } from "./validation/paperLedger.js";
 import { archiveDomSnapshot } from "./validation/domArchive.js";
+import { shadowCandidate, trackShadowSignal } from "./validation/shadowSignals.js";
 import { archiveTradeTick } from "./validation/tapeArchive.js";
 
 /** Candle limits per TF — keep HTF lighter to limit REST load. */
@@ -1178,7 +1179,7 @@ export class MarketHub extends EventEmitter {
     this.recomputeBreakRetest(symbol);
     const previous = state.signal;
     this.recomputeProfitix(symbol);
-    const candidate = generateSignal({
+    const input: Parameters<typeof generateSignal>[0] = {
       symbol,
       lastPrice: state.lastPrice,
       timestamp: now,
@@ -1199,8 +1200,19 @@ export class MarketHub extends EventEmitter {
       profileShape: state.profitix?.profileShape,
       sessionBias: state.profitix?.sessionBias,
       impulseProfile: state.profitix?.impulseProfile,
-    });
+    };
+    const candidate = generateSignal(input);
     state.signal = applySignalLifecycle(previous, candidate, state.lastPrice, now);
+    try {
+      trackShadowSignal(shadowCandidate(candidate, input), {
+        symbol,
+        exchange: config.exchange,
+        targetBlocked: candidate.direction === "WAIT",
+        now,
+      });
+    } catch {
+      // Measurement must never break the signal path.
+    }
     try {
       recordSignalRejections(state.signal);
     } catch {
