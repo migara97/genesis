@@ -51,4 +51,24 @@ describe("vwap", () => {
     assert.equal(snap.priceVsSession, "premium");
     assert.equal(snap.mutatesScores, false);
   });
+
+  it("ignores trades from before the UTC day in the session VWAP", () => {
+    const trade = (price: number, timestamp: number) => ({
+      exchange: "x",
+      symbol: "BTC",
+      tradeId: String(timestamp),
+      price,
+      quantity: 1,
+      buyerAggressor: true,
+      aggressorSource: "exchange_flag" as const,
+      timestamp,
+    });
+    const day = Date.UTC(2026, 0, 2);
+    const snap = computeVwapSnapshot({
+      lastPrice: 120,
+      now: day + 3_600_000,
+      sessionTrades: [trade(500, day - 1), trade(100, day), trade(110, day + 1)],
+    });
+    assert.equal(snap.sessionVwap, 105);
+  });
 });

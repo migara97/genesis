@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 import type { Candle, ConnectionHealth, OrderBookSnapshot, TradeTick } from "@of/shared";
 import type { ExchangeMarketDataAdapter, MarketDataHandlers } from "../types.js";
+import { topLevels } from "./topLevels.js";
 
 const REST = "https://fapi.binance.com";
 /**
@@ -488,19 +489,11 @@ class LocalBook {
   }
 
   toSnapshot(exchange: string): OrderBookSnapshot {
-    const bids = [...this.bids.entries()]
-      .map(([price, quantity]) => ({ price, quantity }))
-      .sort((a, b) => b.price - a.price)
-      .slice(0, 50);
-    const asks = [...this.asks.entries()]
-      .map(([price, quantity]) => ({ price, quantity }))
-      .sort((a, b) => a.price - b.price)
-      .slice(0, 50);
     return {
       exchange,
       symbol: this.symbol,
-      bids,
-      asks,
+      bids: topLevels(this.bids, 50, "highest"),
+      asks: topLevels(this.asks, 50, "lowest"),
       lastUpdateId: this.lastUpdateId,
       timestamp: Date.now(),
     };

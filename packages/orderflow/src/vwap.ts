@@ -12,10 +12,12 @@ export const DEFAULT_VWAP_CONFIG: VwapConfig = {
   nearMidPct: 0.0015,
 };
 
-export function computeVwapFromTrades(trades: TradeTick[]): number | null {
+/** Runs several times a second over the whole session, so it must not copy the trades. */
+export function computeVwapFromTrades(trades: TradeTick[], since = -Infinity): number | null {
   let pq = 0;
   let vol = 0;
   for (const t of trades) {
+    if (!(t.timestamp >= since)) continue;
     pq += t.price * t.quantity;
     vol += t.quantity;
   }
@@ -56,8 +58,7 @@ export function computeVwapSnapshot(args: {
   const now = args.now ?? Date.now();
   const dayStart = utcDayStart(now);
 
-  const sessionTrades = (args.sessionTrades ?? []).filter((t) => t.timestamp >= dayStart);
-  const sessionVwap = computeVwapFromTrades(sessionTrades);
+  const sessionVwap = computeVwapFromTrades(args.sessionTrades ?? [], dayStart);
 
   const dailyCandles = (args.dailyCandles ?? []).filter((c) => c.closeTime >= dayStart || c.openTime >= dayStart);
   const dailyVwap =
